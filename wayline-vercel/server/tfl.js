@@ -48,6 +48,61 @@ function list(query, key, valid, max) {
   return values.length <= max && values.every(valid) ? values : null;
 }
 
+const hubId = /^HUB[A-Z0-9]{3,12}$/i;
+
+function stopSearch(text, env) {
+  const name = text.replace(/[‘’]/g, "'");
+  return callTfl('/StopPoint/Search/' + encodeURIComponent(name) + '?maxResults=9&includeHubs=true', env, 180);
+}
+
+function coordinates(stop) {
+  const { lat, lon } = stop || {};
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (lat === 0 && lon === 0)) return null;
+  return lat.toFixed(6) + ',' + lon.toFixed(6);
+}
+
+async function journeyEndpoint(value, env, match) {
+  if (!hubId.test(value)) return { value };
+  let stop = match;
+  if (!coordinates(stop)) {
+    let data;
+    try { data = await callTfl('/StopPoint/' + value.toUpperCase(), env, 900); }
+    catch (error) {
+      if (error instanceof FeedError && error.status === 404) return null;
+      throw error;
+    }
+    const stops = Array.isArray(data) ? data : [data];
+    stop = stops.find((item) => [item?.id, item?.naptanId].some((id) => id?.toUpperCase() === value.toUpperCase()));
+  }
+  const location = coordinates(stop);
+  return location ? { value:location, name:stop.commonName || stop.name } : null;
+}
+
+function stationName(value) {
+  return value.toLowerCase().replace(/['’‘]/g,'').replace(/&/g,' and ')
+    .replace(/\s+(?:(?:underground|railway|rail|overground)\s+)?station$/,'').replace(/\s+/g,' ').trim();
+}
+
+async function findTypedStop(text, env) {
+  // Postcodes, coordinates and stop IDs can go directly to the journey planner.
+  if (text.length > 70 || /\d/.test(text)) return null;
+  const search = await stopSearch(text, env);
+  const exact = (search.matches || []).filter((stop) => stop.id && stop.name && stationName(stop.name) === stationName(text));
+  const hubs = exact.filter((stop) => hubId.test(stop.id));
+  const unique = new Map((hubs.length ? hubs : exact).map((stop) => [stop.id,stop]));
+  if (unique.size !== 1) return null;
+  const match = unique.values().next().value;
+  return journeyEndpoint(match.id,env,match);
+}
+
+function fetchJourney(origin, destination, parameters, env) {
+  const options = new URLSearchParams(parameters);
+  if (origin.name) options.set('fromName',origin.name);
+  if (destination.name) options.set('toName',destination.name);
+  const path = '/Journey/JourneyResults/' + encodeURIComponent(origin.value) + '/to/' + encodeURIComponent(destination.value) + '?' + options;
+  return callTfl(path,env,25);
+}
+
 async function api(url, env) {
   const query = url.searchParams;
   if (url.pathname === '/api/stop-checks') {
@@ -74,7 +129,7 @@ async function api(url, env) {
   if (url.pathname === '/api/stops') {
     const search = (query.get('q') ?? '').trim();
     if (search.length < 2 || search.length > 70) return json({ matches: [] });
-    const data = await callTfl('/StopPoint/Search/' + encodeURIComponent(search) + '?maxResults=9&includeHubs=true', env, 180);
+    const data = await stopSearch(search, env);
     const available = data.matches ?? [];
     const seen = new Set();
     const matches = available.filter((stop) => {
@@ -117,8 +172,22 @@ async function api(url, env) {
       const plannerModes = new Set(modes.flatMap((mode) => mode === 'elizabeth-line' ? ['elizabeth-line', 'train'] : [mode]));
       options.set('mode', [...plannerModes].join(','));
     }
-    const path = '/Journey/JourneyResults/' + encodeURIComponent(from) + '/to/' + encodeURIComponent(to) + '?' + options;
-    return json(await callTfl(path, env, 25));
+    const [origin,destination] = await Promise.all([journeyEndpoint(from,env),journeyEndpoint(to,env)]);
+    if (!origin || !destination) {
+      const field = !origin ? 'starting point' : 'destination';
+      return json({ journeys:[], placeError:'TfL couldn’t locate that ' + field + '. Try choosing a specific station or entering its postcode.' });
+    }
+
+    const result = await fetchJourney(origin,destination,options,env);
+    if (result.journeys?.length) return json(result);
+    const [fromMatch,toMatch] = await Promise.allSettled([
+      result.fromLocationDisambiguation && !hubId.test(from) ? findTypedStop(from,env) : null,
+      result.toLocationDisambiguation && !hubId.test(to) ? findTypedStop(to,env) : null,
+    ]);
+    const retryOrigin = (fromMatch.status === 'fulfilled' && fromMatch.value) || origin;
+    const retryDestination = (toMatch.status === 'fulfilled' && toMatch.value) || destination;
+    if (retryOrigin.value === origin.value && retryDestination.value === destination.value) return json(result);
+    return json(await fetchJourney(retryOrigin,retryDestination,options,env));
   }
 
   return json({ error: 'Unknown endpoint.' }, 404);
