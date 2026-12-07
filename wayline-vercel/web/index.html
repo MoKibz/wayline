@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ecf0f8">
+  <meta name="description" content="Find a London journey and see how to get around TfL disruption.">
+  <title>Wayline | London journey planner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/map.js" defer></script>
+  <script src="/routing.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/views.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#planner">Skip to journey planner</a>
+<header class="topbar">
+  <div class="shell nav">
+    <a class="brand" href="#title" aria-label="Wayline home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>wayline<span class="brand-period">.</span></a>
+    <button class="outline" id="demoNav" type="button"><span class="play" aria-hidden="true"></span> Try the demo</button>
+  </div>
+</header>
+<main class="shell">
+  <section class="intro" aria-labelledby="title">
+    <h1 id="title">Find your way <em>across London.</em></h1>
+    <p>One route to start with. A new one when there’s a disruption.</p>
+  </section>
+  <div class="workspace">
+    <section class="card planner" id="planner" aria-labelledby="plan-title">
+      <h2 id="plan-title">Plan a trip</h2>
+      <form id="form">
+        <div class="stops">
+          <div class="field stop-field"><div class="origin-label"><label for="from">From</label><button class="location-link" id="useLocation" type="button">Use my location</button></div><div class="input-group"><span class="stop-origin" aria-hidden="true"></span><input id="from" type="text" placeholder="Station, stop or postcode" autocomplete="off" role="combobox" aria-controls="from-list" aria-expanded="false" aria-autocomplete="list" required maxlength="100"></div><ul id="from-list" class="suggestions" role="listbox" aria-label="Matching origins" hidden></ul></div>
+          <button class="swap" id="swap" type="button" aria-label="Swap origin and destination" title="Swap stops">⇅</button>
+          <div class="field stop-field"><label for="to">To</label><div class="input-group"><span class="stop-destination" aria-hidden="true"></span><input id="to" type="text" placeholder="Station, stop or postcode" autocomplete="off" role="combobox" aria-controls="to-list" aria-expanded="false" aria-autocomplete="list" required maxlength="100"></div><ul id="to-list" class="suggestions" role="listbox" aria-label="Matching destinations" hidden></ul></div>
+        </div>
+        <div class="quick-modes" aria-label="Transport preference">
+          <button class="chip" type="button" data-quick-mode="fastest" aria-pressed="true">Fastest</button>
+          <button class="chip" type="button" data-quick-mode="bus" aria-pressed="false">Bus only</button>
+        </div>
+        <details class="preferences">
+          <summary>Choose modes or departure time <span id="preferencesSummary">Leave now</span></summary>
+          <fieldset class="when"><legend>Departure</legend><div class="segments">
+            <label><input type="radio" name="when" value="now" checked><span>Leave now</span></label>
+            <label><input type="radio" name="when" value="later"><span>Plan ahead</span></label>
+          </div></fieldset>
+          <div id="schedule" class="schedule" hidden><label for="date">Date<input id="date" type="date"></label><label for="time">Time <small>(London)</small><input id="time" type="time"></label></div>
+          <fieldset class="modes"><legend>Transport</legend><div class="chips" id="modeChips"></div></fieldset>
+        </details>
+        <p id="formError" class="form-error" role="alert" hidden></p>
+        <div id="choices" hidden></div>
+        <button id="submit" type="submit" class="primary"><span>Find my route</span></button>
+      </form>
+      <p class="preview-note" id="previewNote" hidden>Try a simulated closure in the journey below.</p>
+    </section>
+    <section class="card journey" id="journey" aria-labelledby="journey-title" tabindex="-1">
+      <div class="section-heading">
+        <div><p class="journey-source" id="mapSource">Sample trip</p><h2 id="journey-title">Your journey in motion</h2></div>
+        <span id="journeyTag" class="pill" hidden></span>
+      </div>
+      <div id="routeSummary"></div>
+      <div class="scene" id="scene" role="group" aria-label="Animated journey preview">
+        <div class="scene-city"><canvas id="routeMap" aria-hidden="true"></canvas></div>
+        <div class="stop-change" id="stopChange" hidden></div>
+        <div class="scene-ends">
+          <div><span class="point-marker start-marker" aria-hidden="true"></span><span><small>Start</small><strong id="mapOrigin">King’s Cross St Pancras</strong></span></div>
+          <div><span class="point-marker end-marker" aria-hidden="true"></span><span><small>Finish</small><strong id="mapDestination">London Bridge</strong></span></div>
+        </div>
+        <div class="playback">
+          <span id="playbackLeg">Northern line</span>
+          <div id="playerControls">
+            <button class="replay" id="playRoute" type="button"><span class="play" aria-hidden="true"></span> Replay</button>
+            <button class="replay" id="reverseRoute" type="button" aria-label="Replay from finish to start">Play backwards</button>
+          </div>
+        </div>
+      </div>
+      <div id="journeyBody"></div>
+      <div id="routeAnnouncement" class="sr-only" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+  <details class="card network" id="network" hidden>
+    <summary>London service updates</summary>
+    <div class="section-heading network-heading"><p class="muted" id="networkTime"></p><button class="quiet" id="refreshNetwork" type="button">Refresh</button></div>
+    <div id="networkList" aria-live="polite"></div>
+    <div class="network-footer"><a href="https://tfl.gov.uk/status-updates/strikes" target="_blank" rel="noopener">TfL strike notices</a></div>
+  </details>
+  <footer><span>Wayline</span><span>Powered by <a href="https://tfl.gov.uk/info-for/open-data-users" target="_blank" rel="noopener">TfL Open Data</a></span></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "wayline",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env.local scripts/preview.mjs",
+    "test": "node --test scripts/wayline.test.mjs"
+  }
+}
