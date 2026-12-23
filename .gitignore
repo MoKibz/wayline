@@ -1,51 +1,47 @@
-# Ignore list for Eagle, a PCB layout tool
+# Dependencies
+node_modules/
+**/node_modules/
 
-# Backup files
-*.s#?
-*.b#?
-*.l#?
-*.b$?
-*.s$?
-*.l$?
+# Next.js build output
+.next/
+**/.next/
+out/
+**/out/
+build/
 
-# Eagle project file
-# It contains a serial number and references to the file structure
-# on your computer.
-# comment the following line if you want to have your project file included.
-eagle.epf
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/local.properties
 
-# Autorouter files
-*.pro
-*.job
+# Android Gradle & build artifacts
+**/.gradle/
+**/app/build/
+**/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+.idea/
 
-# CAM files
-*.$$$
-*.cmp
-*.ly2
-*.l15
-*.sol
-*.plc
-*.stc
-*.sts
-*.crc
-*.crs
+# Testing & coverage
+coverage/
+**/coverage/
+playwright-report/
+**/playwright-report/
+test-results/
+**/test-results/
 
-*.dri
-*.drl
-*.gpi
-*.pls
-*.ger
-*.xln
+# Vercel
+.vercel/
+**/.vercel/
 
-*.drd
-*.drd.*
-
-*.s#*
-*.b#*
-
-*.info
-
-*.eps
-
-# file locks introduced since 7.x
-*.lck
+# Misc
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+Thumbs.db

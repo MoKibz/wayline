@@ -1,0 +1,23 @@
+import { apiSuccess, enforceApiRateLimit, handleApiError } from '@/server/api-response';
+import { replanActiveJourney } from '@/server/journey-service';
+import { ReplanJourneyBodySchema } from '@/server/validation';
+
+export async function POST(request: Request) {
+  const rateLimited = enforceApiRateLimit(request);
+  if (rateLimited) return rateLimited;
+
+  try {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return apiSuccess({ error: 'Request body must be valid JSON.', code: 'VALIDATION_ERROR' }, 400);
+    }
+
+    const parsed = ReplanJourneyBodySchema.parse(body);
+    const result = await replanActiveJourney(parsed);
+    return apiSuccess(result);
+  } catch (error) {
+    return handleApiError(error);
+  }
+}

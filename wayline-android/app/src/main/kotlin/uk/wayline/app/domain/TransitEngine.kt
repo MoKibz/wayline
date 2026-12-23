@@ -1,0 +1,745 @@
+package uk.wayline.app.domain
+
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+
+object TransitEngine {
+
+  private const val EARTH_RADIUS_M = 6_371_000.0
+  private val jsonParser = Json { ignoreUnknownKeys = true }
+
+  private val REOPENED_REGEX =
+    Regex("\\b(reopened|now open|no longer closed|normal service|good service)\\b", RegexOption.IGNORE_CASE)
+  private val STRIKE_REGEX =
+    Regex("\\b(strike|industrial action)\\b", RegexOption.IGNORE_CASE)
+  private val LIFT_REGEX =
+    Regex("\\b(step[- ]?free|lift[s]?\\s+(?:out of order|unavailable|closed|failure)|no lift|wheelchair)\\b", RegexOption.IGNORE_CASE)
+  private val NON_STOP_REGEX =
+    Regex("\\b(non[- ]?stop|not stopping|will not stop|do not stop|not calling)\\b", RegexOption.IGNORE_CASE)
+  private val EXIT_ONLY_REGEX =
+    Regex("\\b(exit[- ]only|no entry)\\b", RegexOption.IGNORE_CASE)
+  private val ENTRY_ONLY_REGEX =
+    Regex("\\b(entry[- ]only|no exit)\\b", RegexOption.IGNORE_CASE)
+  private val DIVERSION_REGEX =
+    Regex("\\b(divert|diversion|on diversion|rerouted)\\b", RegexOption.IGNORE_CASE)
+  private val CLOSURE_REGEX =
+    Regex("\\b(station (?:is )?closed|fully closed|stop[ -]?closed|bus stop closed|temporarily closed|suspended|out[- ]of[- ]service|not served|no service|cancelled)\\b", RegexOption.IGNORE_CASE)
+
+  fun tflLineColorHex(lineId: String?, mode: TransportMode): Long {
+    return when (lineId?.lowercase()?.trim()) {
+      "bakerloo" -> 0xFFB26300
+      "central" -> 0xFFDC241F
+      "circle" -> 0xFFF5BE00
+      "district" -> 0xFF007D32
+      "hammersmith-city" -> 0xFFF4A9BE
+      "jubilee" -> 0xFF868F98
+      "metropolitan" -> 0xFF9B0058
+      "northern" -> 0xFF525866
+      "piccadilly" -> 0xFF2B56C5
+      "victoria" -> 0xFF0098D8
+      "waterloo-city" -> 0xFF76D0BD
+      "elizabeth", "elizabeth-line" -> 0xFF6950A1
+      "dlr" -> 0xFF00AFAD
+      "tram" -> 0xFF5FB526
+      "liberty" -> 0xFF61686B
+      "lioness" -> 0xFFFAA61A
+      "mildmay" -> 0xFF0077AD
+      "suffragette" -> 0xFF5BBD72
+      "weaver" -> 0xFF9B0058
+      "windrush" -> 0xFFED1B00
+      else -> mode.defaultHex
+    }
+  }
+
+  fun fromTflMode(rawMode: String?, lineId: String? = null): TransportMode {
+    val line = lineId?.lowercase().orEmpty()
+    if (line == "elizabeth" || line == "elizabeth-line" || line == "tflrail") {
+      return TransportMode.ELIZABETH
+    }
+    return when (rawMode?.lowercase()) {
+      "bus", "public-bus", "replacement-bus" -> TransportMode.BUS
+      "tube" -> TransportMode.TUBE
+      "elizabeth-line" -> TransportMode.ELIZABETH
+      "overground" -> TransportMode.OVERGROUND
+      "dlr" -> TransportMode.DLR
+      "tram" -> TransportMode.TRAM
+      "national-rail", "train" -> TransportMode.RAIL
+      else -> TransportMode.WALK
+    }
+  }
+
+  fun haversineMetres(a: GeoPoint, b: GeoPoint): Int {
+    val dLat = Math.toRadians(b.lat - a.lat)
+    val dLon = Math.toRadians(b.lon - a.lon)
+    val lat1 = Math.toRadians(a.lat)
+    val lat2 = Math.toRadians(b.lat)
+    val h = sin(dLat / 2) * sin(dLat / 2) +
+      cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
+    return (2 * EARTH_RADIUS_M * asin(min(1.0, sqrt(h)))).roundToInt()
+  }
+
+  fun isInsideLondonNetwork(lat: Double, lon: Double): Boolean {
+    return lat in 51.24..51.74 && lon in -1.02..0.42 && !(lat == 0.0 && lon == 0.0)
+  }
+
+  /**
+   * Parses TfL leg.path.lineString ("[[51.53,-0.12], ...]") into validated GeoPoints.
+   */
+  fun parseTflLineString(rawLineString: String?, fallback: List<GeoPoint>): List<GeoPoint> {
+    if (!rawLineString.isNullOrBlank()) {
+      runCatching {
+        val elem = jsonParser.parseToJsonElement(rawLineString)
+        val arr: JsonArray? = when (elem) {
+          is JsonArray -> elem
+          is JsonObject -> elem["coordinates"]?.jsonArray
+          else -> null
+        }
+        val pts = arr?.mapNotNull { pairElem ->
+          val pair = pairElem as? JsonArray ?: return@mapNotNull null
+          if (pair.size < 2) return@mapNotNull null
+          val a = pair[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+          val b = pair[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+          if (kotlin.math.abs(a) > 35.0 && kotlin.math.abs(b) < 15.0) {
+            GeoPoint(lat = a, lon = b)
+          } else {
+            GeoPoint(lat = b, lon = a)
+          }
+        }.orEmpty()
+        if (pts.size >= 2) return pts
+      }
+    }
+    return fallback
+  }
+
+  fun cleanDisruptionText(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw
+      .replace("\\n", " ")
+      .replace(Regex("\\s+"), " ")
+      .replace(Regex("^[A-Za-z0-9 &'/-]+\\s+Line:\\s*", RegexOption.IGNORE_CASE), "")
+      .trim()
+  }
+
+  fun formatClockTime(iso: String?): String {
+    if (iso.isNullOrBlank()) return "—"
+    val tIdx = iso.indexOf('T')
+    if (tIdx >= 0 && iso.length >= tIdx + 6) {
+      return iso.substring(tIdx + 1, tIdx + 6)
+    }
+    return iso.take(5)
+  }
+
+  fun formatDistance(metres: Int): String {
+    return if (metres >= 1000) {
+      "${"%.1f".format(metres / 1000.0)} km"
+    } else {
+      "${metres.coerceAtLeast(10)} m"
+    }
+  }
+
+  data class PolylineProjection(
+    val snappedPoint: GeoPoint,
+    val crossTrackMetres: Int,
+    val segmentIndex: Int,
+    val alongMetres: Int,
+    val remainingMetres: Int,
+    val progressFraction: Float,
+    val travelledPath: List<GeoPoint>,
+    val remainingPath: List<GeoPoint>
+  )
+
+  /**
+   * Projects a live GPS point onto a leg polyline in local equirectangular metres,
+   * splitting the geometry into travelled trail vs active remaining route ahead.
+   */
+  fun projectPointOntoPolyline(point: GeoPoint, polyline: List<GeoPoint>): PolylineProjection {
+    if (polyline.isEmpty()) {
+      return PolylineProjection(point, 0, 0, 0, 0, 0f, emptyList(), listOf(point))
+    }
+    if (polyline.size == 1) {
+      val d = haversineMetres(point, polyline.first())
+      return PolylineProjection(
+        snappedPoint = polyline.first(),
+        crossTrackMetres = d,
+        segmentIndex = 0,
+        alongMetres = 0,
+        remainingMetres = d,
+        progressFraction = 0f,
+        travelledPath = emptyList(),
+        remainingPath = listOf(point, polyline.first())
+      )
+    }
+
+    val cosLat = cos(Math.toRadians(point.lat)).coerceAtLeast(0.45)
+    val mPerDegLat = 111_132.0
+    val mPerDegLon = 111_320.0 * cosLat
+
+    val segLengths = DoubleArray(polyline.size - 1)
+    var totalLen = 0.0
+    for (i in 0 until polyline.size - 1) {
+      val a = polyline[i]
+      val b = polyline[i + 1]
+      val dx = (b.lon - a.lon) * mPerDegLon
+      val dy = (b.lat - a.lat) * mPerDegLat
+      val len = sqrt(dx * dx + dy * dy)
+      segLengths[i] = len
+      totalLen += len
+    }
+
+    var bestDistSq = Double.MAX_VALUE
+    var bestSegIdx = 0
+    var bestT = 0.0
+    var bestSnap = polyline.first()
+
+    val px = point.lon * mPerDegLon
+    val py = point.lat * mPerDegLat
+
+    for (i in 0 until polyline.size - 1) {
+      val a = polyline[i]
+      val b = polyline[i + 1]
+      val ax = a.lon * mPerDegLon
+      val ay = a.lat * mPerDegLat
+      val bx = b.lon * mPerDegLon
+      val by = b.lat * mPerDegLat
+      val vx = bx - ax
+      val vy = by - ay
+      val lenSq = vx * vx + vy * vy
+      val t = if (lenSq > 1e-6) {
+        (((px - ax) * vx + (py - ay) * vy) / lenSq).coerceIn(0.0, 1.0)
+      } else 0.0
+
+      val sx = ax + vx * t
+      val sy = ay + vy * t
+      val distSq = (px - sx) * (px - sx) + (py - sy) * (py - sy)
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq
+        bestSegIdx = i
+        bestT = t
+        bestSnap = GeoPoint(
+          lat = a.lat + (b.lat - a.lat) * t,
+          lon = a.lon + (b.lon - a.lon) * t
+        )
+      }
+    }
+
+    var along = 0.0
+    for (i in 0 until bestSegIdx) along += segLengths[i]
+    along += segLengths[bestSegIdx] * bestT
+
+    val remainingOnLine = (totalLen - along).coerceAtLeast(0.0)
+    val crossTrack = sqrt(bestDistSq).roundToInt()
+    val frac = if (totalLen > 5.0) (along / totalLen).toFloat().coerceIn(0f, 1f) else 0f
+
+    val travelled = buildList {
+      for (i in 0..bestSegIdx) add(polyline[i])
+      if (haversineMetres(last(), bestSnap) >= 4) add(bestSnap)
+    }
+
+    val remaining = buildList {
+      if (crossTrack in 8..135) add(point)
+      add(bestSnap)
+      for (i in (bestSegIdx + 1) until polyline.size) {
+        if (haversineMetres(last(), polyline[i]) >= 4 || i == polyline.lastIndex) {
+          add(polyline[i])
+        }
+      }
+    }
+
+    val directLeadMetres = if (crossTrack <= 135) crossTrack else 0
+    return PolylineProjection(
+      snappedPoint = bestSnap,
+      crossTrackMetres = crossTrack,
+      segmentIndex = bestSegIdx,
+      alongMetres = along.roundToInt(),
+      remainingMetres = (remainingOnLine + directLeadMetres * 0.4).roundToInt(),
+      progressFraction = frac,
+      travelledPath = travelled,
+      remainingPath = remaining
+    )
+  }
+
+  data class LiveGpsDecision(
+    val updatedTrip: ActiveTripState,
+    val phaseOrLegChanged: Boolean = false,
+    val autoFinished: Boolean = false,
+    val triggerOffRouteReplan: Boolean = false
+  )
+
+  /**
+   * Evaluates every 5–10s GPS update against the active journey:
+   * - Updates snapped position, travelled vs remaining route geometry, live remaining metres & stops
+   * - Auto-advances stage/leg when arriving at stops, boarding moving transit, or reaching destination
+   * - Flags persistent off-route deviations across 2 consecutive ticks for automatic rerouting
+   */
+  fun evaluateLiveGpsUpdate(trip: ActiveTripState, gps: GeoPoint): LiveGpsDecision {
+    val leg = trip.currentLeg ?: return LiveGpsDecision(trip.copy(liveGps = gps))
+    val nextLeg = trip.nextLeg
+    val isLastLeg = trip.legIndex >= trip.journey.legs.lastIndex
+
+    val legPath = leg.path.ifEmpty {
+      listOfNotNull(trip.journey.origin.point, trip.journey.destination.point)
+    }
+    val proj = projectPointOntoPolyline(gps, legPath)
+    val legEnd = legPath.lastOrNull()
+    val distToLegEnd = legEnd?.let { haversineMetres(gps, it) } ?: proj.remainingMetres
+
+    // 1. Check final arrival
+    val finalPt = trip.journey.allPoints.lastOrNull() ?: trip.journey.destination.point
+    if (isLastLeg && finalPt != null && haversineMetres(gps, finalPt) <= 55) {
+      return LiveGpsDecision(
+        updatedTrip = trip.copy(
+          liveGps = gps,
+          snappedPoint = finalPt,
+          phase = TripPhase.ARRIVED,
+          legProgressFraction = 1f,
+          liveRemainingLegMetres = 0,
+          offRouteStrikes = 0
+        ),
+        phaseOrLegChanged = true,
+        autoFinished = true
+      )
+    }
+
+    // 2. Check automatic phase/leg transitions based on live GPS movement
+    when (trip.phase) {
+      TripPhase.WALKING -> {
+        if (distToLegEnd <= 55) {
+          if (nextLeg == null) {
+            return LiveGpsDecision(
+              updatedTrip = trip.copy(liveGps = gps, phase = TripPhase.ARRIVED, legProgressFraction = 1f),
+              phaseOrLegChanged = true,
+              autoFinished = true
+            )
+          }
+          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+          return LiveGpsDecision(
+            updatedTrip = trip.copy(
+              legIndex = trip.legIndex + 1,
+              phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
+              liveGps = gps,
+              snappedPoint = nextProj.snappedPoint,
+              travelledLegPath = emptyList(),
+              remainingLegPath = nextProj.remainingPath,
+              liveRemainingLegMetres = nextProj.remainingMetres,
+              liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+              legProgressFraction = 0f,
+              liveArrivals = emptyList(),
+              offRouteStrikes = 0
+            ),
+            phaseOrLegChanged = true
+          )
+        }
+        // If user already boarded next transit leg without tapping "At stop"
+        if (nextLeg != null && nextLeg.mode.isTransit && nextLeg.path.size >= 2) {
+          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+          if (nextProj.crossTrackMetres <= 55 && nextProj.alongMetres >= 110) {
+            return LiveGpsDecision(
+              updatedTrip = trip.copy(
+                legIndex = trip.legIndex + 1,
+                phase = TripPhase.ON_BOARD,
+                liveGps = gps,
+                snappedPoint = nextProj.snappedPoint,
+                travelledLegPath = nextProj.travelledPath,
+                remainingLegPath = nextProj.remainingPath,
+                liveRemainingLegMetres = nextProj.remainingMetres,
+                liveRemainingStops = countRemainingStops(nextLeg, nextProj.alongMetres),
+                legProgressFraction = nextProj.progressFraction,
+                liveArrivals = emptyList(),
+                offRouteStrikes = 0
+              ),
+              phaseOrLegChanged = true
+            )
+          }
+        }
+      }
+
+      TripPhase.AT_STOP -> {
+        if (proj.crossTrackMetres <= 90 && proj.alongMetres >= 95) {
+          return LiveGpsDecision(
+            updatedTrip = trip.copy(
+              phase = TripPhase.ON_BOARD,
+              liveGps = gps,
+              snappedPoint = proj.snappedPoint,
+              travelledLegPath = proj.travelledPath,
+              remainingLegPath = proj.remainingPath,
+              liveRemainingLegMetres = proj.remainingMetres,
+              liveRemainingStops = countRemainingStops(leg, proj.alongMetres),
+              legProgressFraction = proj.progressFraction,
+              offRouteStrikes = 0
+            ),
+            phaseOrLegChanged = true
+          )
+        }
+      }
+
+      TripPhase.ON_BOARD -> {
+        if (distToLegEnd <= 70) {
+          if (nextLeg == null) {
+            return LiveGpsDecision(
+              updatedTrip = trip.copy(liveGps = gps, phase = TripPhase.ARRIVED, legProgressFraction = 1f),
+              phaseOrLegChanged = true,
+              autoFinished = true
+            )
+          }
+          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+          return LiveGpsDecision(
+            updatedTrip = trip.copy(
+              legIndex = trip.legIndex + 1,
+              phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
+              liveGps = gps,
+              snappedPoint = nextProj.snappedPoint,
+              travelledLegPath = emptyList(),
+              remainingLegPath = nextProj.remainingPath,
+              liveRemainingLegMetres = nextProj.remainingMetres,
+              liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+              legProgressFraction = 0f,
+              liveArrivals = emptyList(),
+              offRouteStrikes = 0
+            ),
+            phaseOrLegChanged = true
+          )
+        }
+        // Check if user alighted and moved onto the next walking/transit leg
+        if (nextLeg != null && nextLeg.path.size >= 2 && proj.progressFraction > 0.72f) {
+          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+          if (nextProj.crossTrackMetres <= 45 && nextProj.alongMetres >= 75) {
+            return LiveGpsDecision(
+              updatedTrip = trip.copy(
+                legIndex = trip.legIndex + 1,
+                phase = if (nextLeg.mode.isTransit) TripPhase.ON_BOARD else TripPhase.WALKING,
+                liveGps = gps,
+                snappedPoint = nextProj.snappedPoint,
+                travelledLegPath = nextProj.travelledPath,
+                remainingLegPath = nextProj.remainingPath,
+                liveRemainingLegMetres = nextProj.remainingMetres,
+                liveRemainingStops = if (nextLeg.mode.isTransit) countRemainingStops(nextLeg, nextProj.alongMetres) else null,
+                legProgressFraction = nextProj.progressFraction,
+                liveArrivals = emptyList(),
+                offRouteStrikes = 0
+              ),
+              phaseOrLegChanged = true
+            )
+          }
+        }
+      }
+
+      TripPhase.ARRIVED -> Unit
+    }
+
+    // 3. Check off-route deviation threshold
+    val boardPt = legPath.firstOrNull()
+    val isOffRoute = when (trip.phase) {
+      TripPhase.WALKING -> proj.crossTrackMetres > 140
+      TripPhase.AT_STOP -> (boardPt != null && haversineMetres(gps, boardPt) > 190) && proj.crossTrackMetres > 155
+      TripPhase.ON_BOARD -> proj.crossTrackMetres > 340
+      TripPhase.ARRIVED -> false
+    }
+    val nextStrikes = if (isOffRoute) trip.offRouteStrikes + 1 else 0
+
+    val remStops = if (leg.mode.isTransit) countRemainingStops(leg, proj.alongMetres) else null
+    val remMetres = when (trip.phase) {
+      TripPhase.AT_STOP -> boardPt?.let { haversineMetres(gps, it) } ?: 0
+      else -> proj.remainingMetres
+    }
+
+    return LiveGpsDecision(
+      updatedTrip = trip.copy(
+        liveGps = gps,
+        snappedPoint = proj.snappedPoint,
+        travelledLegPath = if (trip.phase == TripPhase.AT_STOP) emptyList() else proj.travelledPath,
+        remainingLegPath = proj.remainingPath,
+        liveRemainingLegMetres = remMetres,
+        liveRemainingStops = remStops,
+        legProgressFraction = if (trip.phase == TripPhase.AT_STOP) 0f else proj.progressFraction,
+        offRouteStrikes = nextStrikes
+      ),
+      triggerOffRouteReplan = nextStrikes >= 2
+    )
+  }
+
+  private fun countRemainingStops(leg: JourneyLegModel, alongMetres: Int): Int {
+    if (leg.intermediateStops.isEmpty() || leg.path.size < 2) {
+      return leg.intermediateStops.size + 1
+    }
+    val aheadIntermediates = leg.intermediateStops.count { stop ->
+      val pt = stop.point ?: return@count true
+      projectPointOntoPolyline(pt, leg.path).alongMetres > alongMetres + 35
+    }
+    return (aheadIntermediates + 1).coerceAtLeast(1)
+  }
+
+  enum class StopRole { BOARDING, ALIGHTING, INTERCHANGE, PASSTHROUGH, LINE }
+
+  data class DisruptionEval(
+    val shortTag: String,
+    val summary: String,
+    val blocksLeg: Boolean,
+    val isMajor: Boolean,
+    val isStrike: Boolean,
+    val stopHealth: StopHealth
+  )
+
+  fun classifyDisruption(
+    rawText: String,
+    severityLabel: String = "",
+    categoryLabel: String = "",
+    mode: TransportMode,
+    role: StopRole,
+    stepFreeRequired: Boolean
+  ): DisruptionEval {
+    val clean = cleanDisruptionText(rawText)
+    val combined = "$severityLabel $categoryLabel $clean"
+    val strike = STRIKE_REGEX.containsMatchIn(combined)
+
+    val hasActiveProblem =
+      Regex("\\b(delays|suspended|closure|closed|divert|diversion|strike)\\b", RegexOption.IGNORE_CASE)
+        .containsMatchIn(combined)
+    if (REOPENED_REGEX.containsMatchIn(clean) && !hasActiveProblem) {
+      return DisruptionEval("Open", clean, blocksLeg = false, isMajor = false, isStrike = false, stopHealth = StopHealth.CLEAR)
+    }
+
+    if (LIFT_REGEX.containsMatchIn(combined) && !Regex("station (?:is )?closed", RegexOption.IGNORE_CASE).containsMatchIn(combined)) {
+      val blocks = stepFreeRequired && role != StopRole.PASSTHROUGH
+      return DisruptionEval(
+        shortTag = "No step-free",
+        summary = clean.ifEmpty { "Lift unavailable" },
+        blocksLeg = blocks,
+        isMajor = blocks,
+        isStrike = strike,
+        stopHealth = if (blocks) StopHealth.CLOSED else StopHealth.RESTRICTED
+      )
+    }
+
+    if (EXIT_ONLY_REGEX.containsMatchIn(combined)) {
+      val blocks = role == StopRole.BOARDING
+      return DisruptionEval("Exit only", clean, blocks, blocks, strike, if (blocks) StopHealth.CLOSED else StopHealth.RESTRICTED)
+    }
+
+    if (ENTRY_ONLY_REGEX.containsMatchIn(combined)) {
+      val blocks = role == StopRole.ALIGHTING
+      return DisruptionEval("Entry only", clean, blocks, blocks, strike, if (blocks) StopHealth.CLOSED else StopHealth.RESTRICTED)
+    }
+
+    if (NON_STOP_REGEX.containsMatchIn(combined)) {
+      val blocks = role == StopRole.BOARDING || role == StopRole.ALIGHTING || role == StopRole.INTERCHANGE
+      return DisruptionEval("Non-stopping", clean, blocks, blocks, strike, if (blocks) StopHealth.CLOSED else StopHealth.CLEAR)
+    }
+
+    if (mode == TransportMode.BUS) {
+      if (CLOSURE_REGEX.containsMatchIn(combined) || categoryLabel.contains("Closure", ignoreCase = true)) {
+        val blocks = role != StopRole.PASSTHROUGH && role != StopRole.LINE
+        return DisruptionEval("Stop closed", clean, blocks, true, strike, StopHealth.CLOSED)
+      }
+      if (DIVERSION_REGEX.containsMatchIn(combined)) {
+        return DisruptionEval("Diverted", clean, blocksLeg = false, isMajor = false, isStrike = strike, stopHealth = StopHealth.DIVERTED)
+      }
+    }
+
+    if (
+      Regex("\\b(Suspended|Part Suspended|Service Closed|Closure|Part Closure)\\b", RegexOption.IGNORE_CASE).containsMatchIn(severityLabel) ||
+      CLOSURE_REGEX.containsMatchIn(combined)
+    ) {
+      val isStationOnly = Regex("station (?:is )?closed", RegexOption.IGNORE_CASE).containsMatchIn(combined) && role != StopRole.LINE
+      val blocks = if (isStationOnly) role != StopRole.PASSTHROUGH else true
+      val tag = if (strike) "Strike" else if (isStationOnly) "Station closed" else "Suspended"
+      return DisruptionEval(tag, clean, blocks, true, strike, if (blocks) StopHealth.CLOSED else StopHealth.RESTRICTED)
+    }
+
+    if (severityLabel.contains("Severe Delays", ignoreCase = true) || combined.contains("severe delays", ignoreCase = true)) {
+      return DisruptionEval("Severe delays", clean, blocksLeg = false, isMajor = true, isStrike = strike, stopHealth = StopHealth.RESTRICTED)
+    }
+
+    return DisruptionEval(
+      shortTag = if (strike) "Strike" else "Delays",
+      summary = clean.ifEmpty { severityLabel.ifEmpty { "Minor delays" } },
+      blocksLeg = false,
+      isMajor = strike,
+      isStrike = strike,
+      stopHealth = StopHealth.RESTRICTED
+    )
+  }
+
+  /**
+   * Verifies an adjacent open bus stop on the exact same service & direction when a boarding stop is closed.
+   */
+  fun findVerifiedReplacementStop(
+    closedStopId: String,
+    closedPoint: GeoPoint?,
+    lineName: String,
+    sequence: List<StopNode>,
+    closedIds: Set<String>
+  ): ReplacementStop? {
+    if (sequence.isEmpty()) return null
+    val target = closedStopId.uppercase()
+    val idx = sequence.indexOfFirst { it.id.uppercase() == target }
+
+    val candidates = buildList {
+      if (idx >= 0) {
+        sequence.getOrNull(idx + 1)?.let(::add)
+        sequence.getOrNull(idx - 1)?.let(::add)
+        sequence.getOrNull(idx + 2)?.let(::add)
+      } else if (closedPoint != null) {
+        addAll(
+          sequence.filter { it.point != null }
+            .sortedBy { haversineMetres(closedPoint, it.point!!) }
+            .take(3)
+        )
+      }
+    }
+
+    for (cand in candidates) {
+      val cid = cand.id.uppercase()
+      if (cid == target || closedIds.contains(cid)) continue
+      val dist = if (closedPoint != null && cand.point != null) {
+        haversineMetres(closedPoint, cand.point)
+      } else null
+      if (dist != null && dist > 850) continue
+      val walkMins = dist?.let { max(1, (it / 78.0).roundToInt()) }
+      return ReplacementStop(
+        stopId = cid,
+        name = cand.name,
+        stopLetter = cand.stopLetter,
+        distanceMetres = dist,
+        walkMinutes = walkMins,
+        lineName = lineName.uppercase(),
+        point = cand.point
+      )
+    }
+    return null
+  }
+
+  fun isEligibleForFilter(journey: JourneyModel, filter: RouteFilter): Boolean {
+    return when (filter) {
+      RouteFilter.BUS_ONLY -> journey.legs.all { it.mode == TransportMode.BUS || it.mode == TransportMode.WALK }
+      RouteFilter.RAIL_ONLY -> journey.legs.all { it.mode != TransportMode.BUS }
+      RouteFilter.STEP_FREE -> journey.stepFreeOk && !journey.isBlocked
+      else -> true
+    }
+  }
+
+  fun scoreAndRankJourneys(
+    candidates: List<JourneyModel>,
+    filter: RouteFilter
+  ): Pair<JourneyModel?, List<JourneyModel>> {
+    val eligible = candidates.filter { isEligibleForFilter(it, filter) }
+    if (eligible.isEmpty()) return null to emptyList()
+
+    val scored = eligible.map { j ->
+      val blockedPenalty = if (j.isBlocked || (filter == RouteFilter.STEP_FREE && !j.stepFreeOk)) 100_000.0 else 0.0
+      val majorAlerts = j.legs.flatMap { it.alerts }.count { it.isMajor }
+      val minorAlerts = j.legs.flatMap { it.alerts }.count { !it.isMajor }
+      val uncertaintyPenalty = if (j.hasUnverifiedStops) 1.5 else 0.0
+
+      val score = blockedPenalty + when (filter) {
+        RouteFilter.FASTEST, RouteFilter.BUS_ONLY, RouteFilter.RAIL_ONLY ->
+          j.durationMinutes + j.changes * 2.0 + j.walkMinutes * 0.15 + majorAlerts * 6.0 + minorAlerts * 2.0
+        RouteFilter.DIRECT ->
+          j.durationMinutes * 0.75 + j.changes * 16.0 + j.walkMinutes * 0.2 + majorAlerts * 6.0
+        RouteFilter.LEAST_WALK ->
+          j.durationMinutes * 0.75 + j.walkMinutes * 2.6 + j.changes * 3.0 + majorAlerts * 6.0
+        RouteFilter.STEP_FREE ->
+          j.durationMinutes * 0.85 + j.changes * 5.5 + j.walkMinutes * 0.8 + majorAlerts * 7.0
+      } + uncertaintyPenalty
+
+      j.copy(score = score)
+    }.sortedBy { it.score }
+
+    val usable = scored.filter { !it.isBlocked && (filter != RouteFilter.STEP_FREE || it.stepFreeOk) }
+    val blockedCount = scored.size - usable.size
+    if (usable.isEmpty()) return null to emptyList()
+
+    val best = usable.first()
+    val minDur = usable.minOf { it.durationMinutes }
+
+    val tag = when {
+      blockedCount > 0 -> "Avoids closure"
+      filter == RouteFilter.STEP_FREE -> "Step-free"
+      filter == RouteFilter.BUS_ONLY && best.changes == 0 -> "Direct bus"
+      filter == RouteFilter.DIRECT && best.changes == 0 -> "Direct"
+      filter == RouteFilter.LEAST_WALK -> "${best.walkMinutes}m walk"
+      best.durationMinutes == minDur && best.changes == 0 -> "Fastest · Direct"
+      best.durationMinutes == minDur -> "Fastest"
+      else -> "Reliable"
+    }
+
+    val winner = best.copy(tag = tag)
+    val alts = usable.drop(1).take(3).map { alt ->
+      val diff = alt.durationMinutes - winner.durationMinutes
+      val diffStr = when {
+        diff > 0 -> "+${diff}m"
+        diff < 0 -> "${diff}m"
+        else -> "Same time"
+      }
+      val altTag = when {
+        alt.changes < winner.changes -> "Fewer changes"
+        alt.walkMinutes < winner.walkMinutes -> "Less walk"
+        else -> alt.legs.firstOrNull { it.mode.isTransit }?.lineLabel ?: "Alt"
+      }
+      alt.copy(tag = altTag, deltaLabel = diffStr)
+    }
+
+    return winner to alts
+  }
+
+  /**
+   * Resolves practical replan origin during active travel:
+   * If already aboard a bus or train (ON_BOARD), picks the next open upcoming stop!
+   */
+  fun resolveMidTransitOrigin(trip: ActiveTripState): PlaceItem {
+    val leg = trip.currentLeg ?: return trip.journey.origin
+    if (trip.phase == TripPhase.ON_BOARD && leg.mode.isTransit) {
+      val openUpcoming = leg.intermediateStops.filter { it.health != StopHealth.CLOSED }
+      val nextStop = if (trip.liveGps != null && openUpcoming.isNotEmpty()) {
+        val closestIdx = openUpcoming.indices.minByOrNull { i ->
+          openUpcoming[i].point?.let { haversineMetres(trip.liveGps, it) } ?: Int.MAX_VALUE
+        } ?: 0
+        openUpcoming.getOrNull(min(openUpcoming.lastIndex, closestIdx + 1)) ?: openUpcoming.first()
+      } else {
+        openUpcoming.firstOrNull()
+      }
+
+      if (nextStop != null) {
+        return PlaceItem(
+          id = nextStop.id,
+          name = nextStop.name,
+          stopLetter = nextStop.stopLetter,
+          point = nextStop.point,
+          modes = listOf(leg.mode)
+        )
+      }
+      if (leg.toStopId != null) {
+        return PlaceItem(
+          id = leg.toStopId,
+          name = leg.toName,
+          stopLetter = leg.toStopLetter,
+          point = leg.path.lastOrNull(),
+          modes = listOf(leg.mode)
+        )
+      }
+    }
+
+    if (trip.liveGps != null) {
+      return PlaceItem(
+        id = "${"%.6f".format(trip.liveGps.lat)},${"%.6f".format(trip.liveGps.lon)}",
+        name = "Current location",
+        point = trip.liveGps,
+        isGps = true
+      )
+    }
+
+    return leg.fromStopId?.let {
+      PlaceItem(id = it, name = leg.fromName, point = leg.path.firstOrNull())
+    } ?: trip.journey.origin
+  }
+}

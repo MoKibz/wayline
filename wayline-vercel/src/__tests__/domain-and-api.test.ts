@@ -1,0 +1,586 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PREFERENCES } from '@/domain/constants';
+import { classifyDisruption } from '@/domain/disruptions';
+import { resolveReplanOrigin } from '@/domain/rerouting';
+import { POST as planRouteHandler } from '@/app/api/journeys/plan/route';
+import { POST as replanRouteHandler } from '@/app/api/journeys/replan/route';
+import { GET as searchPlacesHandler } from '@/app/api/places/search/route';
+import { GET as statusHandler } from '@/app/api/status/route';
+import {
+  planJourneys,
+  replanActiveJourney,
+  searchPlaces,
+  toTflJourneyPlannerMode,
+} from '@/server/journey-service';
+import {
+  FIXTURE_STOPS,
+  makeBusJourneysPayload,
+  makeTubeAndBusJourneysPayload,
+} from './fixtures/tfl-fixtures';
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('Wayline Domain, TfL Integration & Internal API Scenarios', () => {
+  // Scenario 1: Planning a journey between two valid London locations
+  it('1. plans a genuine journey between two valid London hubs and injects API key server-side', async () => {
+    const requestedUrls: URL[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      requestedUrls.push(url);
+
+      if (url.pathname === '/StopPoint/HUBKGX') {
+        return jsonResponse(FIXTURE_STOPS.kingsCrossHub);
+      }
+      if (url.pathname === '/StopPoint/HUBLBG') {
+        return jsonResponse(FIXTURE_STOPS.londonBridgeHub);
+      }
+      if (url.pathname.startsWith('/Journey/JourneyResults/')) {
+        return jsonResponse(makeTubeAndBusJourneysPayload());
+      }
+      if (url.pathname.includes('/Status')) {
+        return jsonResponse([
+          {
+            id: 'northern',
+            name: 'Northern',
+            lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: 'Good Service' }],
+          },
+          {
+            id: 'victoria',
+            name: 'Victoria',
+            lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: 'Good Service' }],
+          },
+          {
+            id: 'jubilee',
+            name: 'Jubilee',
+            lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: 'Good Service' }],
+          },
+        ]);
+      }
+      if (url.pathname.endsWith('/Disruption')) {
+        return jsonResponse([]);
+      }
+      if (url.pathname.startsWith('/StopPoint/')) {
+        return jsonResponse([
+          { id: '940GZZLUKSX', naptanId: '940GZZLUKSX', commonName: "King's Cross", modes: ['tube'] },
+          { id: '940GZZLULNB', naptanId: '940GZZLULNB', commonName: 'London Bridge', modes: ['tube'] },
+          { id: '940GZZLUGPK', naptanId: '940GZZLUGPK', commonName: 'Green Park', modes: ['tube'] },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const res = await planJourneys(
+      {
+        origin: { id: 'HUBKGX', name: "King's Cross St. Pancras", type: 'hub' },
+        destination: { id: 'HUBLBG', name: 'London Bridge', type: 'hub' },
+        preferences: DEFAULT_PREFERENCES,
+      },
+      { TFL_API_KEY: 'secret-server-tfl-key' }
+    );
+
+    expect(res.status).toBe('ok');
+    expect(res.recommended).not.toBeNull();
+    expect(res.recommended?.estimatedDurationMinutes).toBe(16);
+    expect(res.recommended?.primaryReason).toMatch(/Fastest available route/i);
+    expect(res.alternatives).toHaveLength(1);
+    expect(res.alternatives[0].comparisonWithRecommended?.durationDeltaMinutes).toBe(8);
+    // Verify GeoJSON [lon, lat] normalization
+    expect(res.recommended?.legs[0].geometry.coordinates[0]).toEqual([-0.1238, 51.5308]);
+    // Verify server key sent upstream and never leaked into response
+    expect(requestedUrls.every((u) => u.searchParams.get('app_key') === 'secret-server-tfl-key')).toBe(
+      true
+    );
+    expect(JSON.stringify(res)).not.toContain('secret-server-tfl-key');
+  });
+
+  // Scenario 2: Searching using a postcode
+  it('2. resolves London postcodes with borough disambiguation and filters out non-London towns', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.hostname === 'api.postcodes.io') {
+        return jsonResponse({
+          result: [
+            {
+              postcode: 'SW1A 1AA',
+              admin_district: 'Westminster',
+              region: 'London',
+              latitude: 51.501009,
+              longitude: -0.141588,
+            },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/StopPoint/Search/')) {
+        return jsonResponse({
+          matches: [
+            {
+              id: 'HUBSRA',
+              name: 'Stratford',
+              zone: '2/3',
+              lat: 51.5415,
+              lon: -0.0024,
+              modes: ['tube', 'elizabeth-line', 'dlr', 'bus'],
+            },
+            {
+              // Non-London station that must be excluded!
+              id: '910GSOAV',
+              name: 'Stratford-upon-Avon Rail Station',
+              lat: 52.1942,
+              lon: -1.7162,
+              modes: ['national-rail'],
+            },
+          ],
+        });
+      }
+      return jsonResponse({ matches: [] });
+    });
+
+    const pcRes = await searchPlaces('SW1A 1AA');
+    expect(pcRes.matches[0].name).toBe('SW1A 1AA');
+    expect(pcRes.matches[0].type).toBe('postcode');
+    expect(pcRes.matches[0].area).toContain('Westminster');
+
+    const stratfordRes = await searchPlaces('Stratford');
+    expect(stratfordRes.matches.some((m) => m.id === 'HUBSRA')).toBe(true);
+    expect(stratfordRes.matches.some((m) => m.id === '910GSOAV')).toBe(false);
+  });
+
+  // Scenario 3: Resolving ambiguous station or destination names
+  it('3. returns structured disambiguation choices when multiple London locations match', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResponse(
+        {
+          toLocationDisambiguation: {
+            matchStatus: 'list',
+            disambiguationOptions: [
+              {
+                parameterValue: '1000105',
+                matchQuality: 980,
+                place: {
+                  commonName: ' Hammersmith & Fulham, Hammersmith (Dist&Picc Line)',
+                  placeType: 'StopPoint',
+                  lat: 51.4927,
+                  lon: -0.2237,
+                  modes: ['tube'],
+                },
+              },
+              {
+                parameterValue: '1000106',
+                matchQuality: 975,
+                place: {
+                  commonName: 'Hammersmith & Fulham, Hammersmith (H&C Line)',
+                  placeType: 'StopPoint',
+                  lat: 51.4936,
+                  lon: -0.2251,
+                  modes: ['tube'],
+                },
+              },
+            ],
+          },
+        },
+        300
+      )
+    );
+
+    const res = await planJourneys({
+      origin: { id: '51.5308,-0.1238', name: "King's Cross", type: 'station' },
+      destination: { id: 'Hammersmith', name: 'Hammersmith', type: 'station' },
+      preferences: DEFAULT_PREFERENCES,
+    });
+
+    expect(res.status).toBe('disambiguation');
+    expect(res.disambiguation?.destinationOptions).toHaveLength(2);
+    expect(res.disambiguation?.destinationOptions[0].area).toContain('Hammersmith');
+  });
+
+  // Scenario 4 & 5: Planning a bus-only journey & enforcing selected transport preferences
+  it('4 & 5. maps Bus-Only to verified TfL mode=bus and strictly rejects Underground/rail candidates', async () => {
+    expect(toTflJourneyPlannerMode('public-bus')).toBe('bus');
+    expect(toTflJourneyPlannerMode('train')).toBe('national-rail');
+
+    let capturedModeParam = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname.startsWith('/Journey/JourneyResults/')) {
+        capturedModeParam = url.searchParams.get('mode') || '';
+        return jsonResponse({
+          journeys: [
+            // Even if upstream returned a mixed Tube journey, Bus-Only must filter it out
+            ...makeTubeAndBusJourneysPayload().journeys,
+            ...makeBusJourneysPayload().journeys,
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/Disruption')) return jsonResponse([]);
+      if (url.pathname.includes('/Status')) return jsonResponse([]);
+      if (url.pathname.startsWith('/StopPoint/')) {
+        return jsonResponse([
+          FIXTURE_STOPS.stratfordBusStopA,
+          {
+            ...FIXTURE_STOPS.stratfordBusStopC,
+            lines: [
+              { id: '25', name: '25' },
+              { id: '86', name: '86' },
+            ],
+          },
+          {
+            ...FIXTURE_STOPS.ilfordStopL,
+            lines: [
+              { id: '25', name: '25' },
+              { id: '86', name: '86' },
+            ],
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const res = await planJourneys({
+      origin: { id: '51.5425,-0.0042', name: 'Stratford', type: 'station' },
+      destination: { id: '51.5584,0.0706', name: 'Ilford Broadway', type: 'bus_stop' },
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        profile: 'bus-only',
+        allowedModes: ['public-bus'],
+      },
+    });
+
+    expect(capturedModeParam).toContain('bus');
+    expect(capturedModeParam).not.toContain('public-bus');
+    expect(res.recommended).not.toBeNull();
+    expect(
+      res.recommended?.legs.every((l) => l.mode === 'public-bus' || l.mode === 'walking')
+    ).toBe(true);
+  });
+
+  // Scenario 6: Rejecting a journey affected by a confirmed essential stop closure & verifying replacement stop
+  it('6. rejects a bus journey whose boarding stop is reported closed and recommends an open route + verified Stop C', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname.startsWith('/Journey/JourneyResults/')) {
+        return jsonResponse(makeBusJourneysPayload());
+      }
+      if (url.pathname.endsWith('/Disruption')) {
+        return jsonResponse([
+          {
+            atcoCode: '490000226A',
+            type: 'Closure',
+            description: 'Bus Stop Closed - Stratford Bus Station Stop A temporarily closed',
+            fromDate: '2026-01-01T00:00:00Z',
+            toDate: '2027-12-31T23:59:00Z',
+            concernedLines: [{ id: '25', direction: 'outbound' }],
+          },
+        ]);
+      }
+      if (url.pathname.includes('/Route/Sequence/outbound')) {
+        return jsonResponse({
+          stopPointSequences: [
+            {
+              stopPoint: [
+                {
+                  id: '490000226A',
+                  name: 'Stratford Bus Station',
+                  stopLetter: 'A',
+                  lat: 51.5416,
+                  lon: -0.0034,
+                  lines: [{ id: '25' }],
+                },
+                {
+                  id: '490000226C',
+                  name: 'Stratford High Street',
+                  stopLetter: 'C',
+                  towards: 'Ilford',
+                  lat: 51.5398,
+                  lon: -0.0018,
+                  lines: [{ id: '25' }, { id: '86' }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname.includes('/Status')) return jsonResponse([]);
+      if (url.pathname.startsWith('/StopPoint/')) {
+        return jsonResponse([
+          FIXTURE_STOPS.stratfordBusStopA,
+          {
+            ...FIXTURE_STOPS.stratfordBusStopC,
+            lines: [
+              { id: '25', name: '25' },
+              { id: '86', name: '86' },
+            ],
+          },
+          {
+            ...FIXTURE_STOPS.ilfordStopL,
+            lines: [
+              { id: '25', name: '25' },
+              { id: '86', name: '86' },
+            ],
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const res = await planJourneys({
+      origin: { id: '51.5425,-0.0042', name: 'Stratford Plaza', type: 'station' },
+      destination: { id: '51.5584,0.0706', name: 'Ilford Broadway', type: 'bus_stop' },
+      preferences: { ...DEFAULT_PREFERENCES, profile: 'bus-only', allowedModes: ['public-bus'] },
+    });
+
+    // Route 1 (Bus 25 from closed Stop A) must be rejected; Route 2 (Bus 86 from open Stop C) wins!
+    expect(res.status).toBe('ok');
+    expect(res.rejectedBlockedCount).toBe(1);
+    expect(res.recommended?.legs[1].serviceName).toBe('86');
+    expect(res.recommended?.recommendationReasons).toContain(
+      'Avoids a reported bus stop closure'
+    );
+  });
+
+  // Scenario 7: Handling an unknown stop status
+  it('7. marks stops as status_unavailable (never open) when the TfL stop disruption feed fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname.startsWith('/Journey/JourneyResults/')) {
+        return jsonResponse(makeBusJourneysPayload());
+      }
+      if (url.pathname.endsWith('/Disruption')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      if (url.pathname.includes('/Status')) return jsonResponse([]);
+      if (url.pathname.startsWith('/StopPoint/')) {
+        return jsonResponse([
+          FIXTURE_STOPS.stratfordBusStopA,
+          FIXTURE_STOPS.stratfordBusStopC,
+          FIXTURE_STOPS.ilfordStopL,
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const res = await planJourneys({
+      origin: { id: '51.5425,-0.0042', name: 'Stratford Plaza', type: 'station' },
+      destination: { id: '51.5584,0.0706', name: 'Ilford Broadway', type: 'bus_stop' },
+      preferences: { ...DEFAULT_PREFERENCES, profile: 'bus-only' },
+    });
+
+    expect(res.recommended?.hasUncertainStops).toBe(true);
+    expect(res.recommended?.freshness.hasIncompleteDisruptionData).toBe(true);
+    const transitLeg = res.recommended?.legs.find((l) => l.mode === 'public-bus');
+    expect(transitLeg?.boardingStopStatus?.category).toBe('status_unavailable');
+  });
+
+  // Scenario 8: Handling station closure & disruption scopes accurately
+  it('8. differentiates pass-through non-stopping, lift step-free failures, and full station closures', () => {
+    // Non-stopping blocks boarding, but does NOT block passing straight through
+    const nonStopBoard = classifyDisruption({
+      rawText: 'Northern line trains are not stopping at Angel station.',
+      role: 'boarding',
+      mode: 'tube',
+    });
+    const nonStopPass = classifyDisruption({
+      rawText: 'Northern line trains are not stopping at Angel station.',
+      role: 'passthrough',
+      mode: 'tube',
+    });
+    expect(nonStopBoard.blocksLeg).toBe(true);
+    expect(nonStopPass.blocksLeg).toBe(false);
+
+    // Lift failure does NOT block standard users, DOES block step-free users
+    const liftStandard = classifyDisruption({
+      rawText: 'No step-free access due to lift out of order at Green Park.',
+      role: 'interchange',
+      mode: 'tube',
+      stepFreeRequired: false,
+    });
+    const liftStepFree = classifyDisruption({
+      rawText: 'No step-free access due to lift out of order at Green Park.',
+      role: 'interchange',
+      mode: 'tube',
+      stepFreeRequired: true,
+    });
+    expect(liftStandard.blocksLeg).toBe(false);
+    expect(liftStepFree.blocksLeg).toBe(true);
+  });
+
+  // Scenarios 11, 12 & 13: Detecting a new disruption, mid-vehicle next-stop replanning & preserving preferences
+  it('11, 12 & 13. detects a newly reported closure during active travel, picks next practical alighting stop, and preserves Bus-Only preference', async () => {
+    let replanModeParam = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname.startsWith('/Journey/JourneyResults/')) {
+        replanModeParam = url.searchParams.get('mode') || '';
+        return jsonResponse(makeBusJourneysPayload());
+      }
+      if (url.pathname.endsWith('/Disruption')) {
+        // Stop A is now closed!
+        return jsonResponse([
+          {
+            atcoCode: '490000226A',
+            type: 'Closure',
+            description: 'Stop A closed due to emergency roadworks',
+            concernedLines: [{ id: '25', direction: 'outbound' }],
+          },
+        ]);
+      }
+      if (url.pathname.includes('/Status')) return jsonResponse([]);
+      if (url.pathname.startsWith('/StopPoint/')) {
+        return jsonResponse([
+          FIXTURE_STOPS.stratfordBusStopA,
+          {
+            ...FIXTURE_STOPS.stratfordBusStopC,
+            lines: [{ id: '25' }, { id: '86' }],
+          },
+          {
+            ...FIXTURE_STOPS.ilfordStopL,
+            lines: [{ id: '25' }, { id: '86' }],
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    // Verify mid-vehicle resolveReplanOrigin selects next practical upcoming stop rather than raw tunnel/road GPS
+    const activeOrigin = resolveReplanOrigin(
+      {
+        id: 'old-bus-25-journey',
+        origin: { id: 'start', name: 'Stratford', type: 'station' },
+        destination: { id: 'end', name: 'Ilford', type: 'bus_stop' },
+        departureTime: '2026-12-13T19:00:00',
+        estimatedArrivalTime: '2026-12-13T19:28:00',
+        estimatedDurationMinutes: 28,
+        walkingDurationMinutes: 4,
+        walkingDistanceMetres: 280,
+        changesCount: 0,
+        legs: [
+          {
+            id: 'bus-leg',
+            mode: 'public-bus',
+            startLocation: { id: '490000226A', name: 'Stratford Stop A', type: 'bus_stop' },
+            endLocation: { id: '490008465L', name: 'Ilford Broadway', type: 'bus_stop' },
+            intermediateStops: [
+              {
+                id: '490000226C',
+                naptanId: '490000226C',
+                name: 'Stratford High Street',
+                stopLetter: 'C',
+                coordinates: { lat: 51.5398, lon: -0.0018 },
+                modes: ['public-bus'],
+                lines: ['25'],
+              },
+            ],
+            serviceId: '25',
+            serviceName: '25',
+            instructionSummary: 'Bus 25',
+            detailedSteps: [],
+            departureTime: '2026-12-13T19:04:00',
+            arrivalTime: '2026-12-13T19:28:00',
+            estimatedDurationMinutes: 24,
+            geometry: { type: 'LineString', coordinates: [] },
+            disruptions: [],
+            obstacles: [],
+            isBlocked: false,
+          },
+        ],
+        geometry: { type: 'LineString', coordinates: [] },
+        disruptions: [],
+        recommendationReasons: [],
+        primaryReason: '',
+        score: 0,
+        isBlocked: false,
+        hasUncertainStops: false,
+        stepFreeCompliant: true,
+        accessibilityNotes: [],
+        freshness: {
+          fetchedAt: '2026-12-13T19:00:00Z',
+          lineStatusCheckedAt: null,
+          stopStatusCheckedAt: null,
+          isCached: false,
+          isOfflineFallback: false,
+          hasIncompleteDisruptionData: false,
+        },
+      },
+      {
+        currentLegIndex: 0,
+        phase: 'in_transit',
+        completedLegIndices: [],
+        startedAt: '2026-12-13T19:00:00Z',
+        confirmations: [],
+      }
+    );
+
+    expect(activeOrigin.id).toBe('490000226C');
+    expect(activeOrigin.name).toContain('Stop C');
+
+    const replanned = await replanActiveJourney({
+      currentJourneyId: 'public-bus:25:490000226A:490008465L:outbound',
+      destination: { id: '51.5584,0.0706', name: 'Ilford Broadway', type: 'bus_stop' },
+      preferences: { ...DEFAULT_PREFERENCES, profile: 'bus-only', allowedModes: ['public-bus'] },
+      currentLegIndex: 0,
+      phase: 'wait_to_board',
+      replanOrigin: activeOrigin,
+    });
+
+    expect(replanModeParam).toContain('bus');
+    expect(replanned.reroute?.triggered).toBe(true);
+    expect(replanned.reroute?.replacementJourney?.legs[1].serviceName).toBe('86');
+    expect(
+      replanned.reroute?.replacementJourney?.legs.every(
+        (l) => l.mode === 'public-bus' || l.mode === 'walking'
+      )
+    ).toBe(true);
+  });
+
+  // Scenario 15 & 20: Handling malformed/HTML/empty API responses & Vercel route handler contracts
+  it('15 & 20. handles malformed HTML/empty upstream responses gracefully and validates Next.js API Route Handlers', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html>502 Bad Gateway</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    );
+
+    const badStatusRes = await statusHandler(
+      new Request('https://wayline-wayline-vercel.vercel.app/api/status')
+    );
+    expect(badStatusRes.status).toBe(502);
+    const badJson = await badStatusRes.json();
+    expect(badJson.code).toBe('MALFORMED_RESPONSE');
+
+    // Validation check on POST /api/journeys/plan
+    const sameEndpointsReq = new Request(
+      'https://wayline-wayline-vercel.vercel.app/api/journeys/plan',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          origin: { id: 'HUBSRA', name: 'Stratford', type: 'hub' },
+          destination: { id: 'HUBSRA', name: 'Stratford', type: 'hub' },
+        }),
+      }
+    );
+    const validationRes = await planRouteHandler(sameEndpointsReq);
+    expect(validationRes.status).toBe(400);
+
+    // Short query check on GET /api/places/search
+    const shortSearch = await searchPlacesHandler(
+      new Request('https://wayline-wayline-vercel.vercel.app/api/places/search?q=a')
+    );
+    expect(shortSearch.status).toBe(200);
+    expect((await shortSearch.json()).matches).toEqual([]);
+
+    // Malformed JSON check on POST /api/journeys/replan
+    const malformedReplan = await replanRouteHandler(
+      new Request('https://wayline-wayline-vercel.vercel.app/api/journeys/replan', {
+        method: 'POST',
+        body: '{invalid-json',
+      })
+    );
+    expect(malformedReplan.status).toBe(400);
+  });
+});

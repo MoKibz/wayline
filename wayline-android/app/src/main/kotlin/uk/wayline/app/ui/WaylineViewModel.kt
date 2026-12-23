@@ -1,0 +1,1248 @@
+package uk.wayline.app.ui
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Looper
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import uk.wayline.app.data.LocalStore
+import uk.wayline.app.data.PlanOutcome
+import uk.wayline.app.data.TflRepository
+import uk.wayline.app.domain.ActiveTripState
+import uk.wayline.app.domain.GeoPoint
+import uk.wayline.app.domain.JourneyModel
+import uk.wayline.app.domain.LineStatusItem
+import uk.wayline.app.domain.PlaceItem
+import uk.wayline.app.domain.RecentTripModel
+import uk.wayline.app.domain.RerouteNotice
+import uk.wayline.app.domain.RouteFilter
+import uk.wayline.app.domain.SavedPlaceModel
+import uk.wayline.app.domain.SavedSlot
+import uk.wayline.app.domain.ThemeMode
+import uk.wayline.app.domain.TransitEngine
+import uk.wayline.app.domain.TransportMode
+import uk.wayline.app.domain.TripPhase
+
+enum class DockSurface {
+  IDLE,
+  SEARCH,
+  PREVIEW,
+  ACTIVE_TRIP,
+  ARRIVED
+}
+
+enum class SearchField {
+  ORIGIN,
+  DESTINATION
+}
+
+enum class OverlaySheet {
+  NONE,
+  ALTERNATIVES,
+  LINE_BOARD,
+  SAVED_AND_SETTINGS
+}
+
+data class WaylineUiState(
+  val surface: DockSurface = DockSurface.IDLE,
+  val overlay: OverlaySheet = OverlaySheet.NONE,
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val is3D: Boolean = true,
+  val reducedMotion: Boolean = false,
+  val defaultFilter: RouteFilter = RouteFilter.FASTEST,
+  val isOnline: Boolean = true,
+  val followUser: Boolean = true,
+  val recenterTick: Int = 0,
+  val replayTick: Int = 0,
+  val zoomStepTick: Int = 0,
+  val zoomStepDelta: Double = 0.0,
+
+  // Live GPS & Zero-Origin-Input state
+  val hasLocationPermission: Boolean = false,
+  val liveGps: GeoPoint? = null,
+  val gpsOutsideLondon: Boolean = false,
+  val customOriginOverride: Boolean = false,
+  val editingOrigin: Boolean = false,
+
+  // Search & filters
+  val activeField: SearchField = SearchField.DESTINATION,
+  val originText: String = "",
+  val destinationText: String = "",
+  val origin: PlaceItem? = null,
+  val destination: PlaceItem? = null,
+  val filter: RouteFilter = RouteFilter.FASTEST,
+  val suggestions: List<PlaceItem> = emptyList(),
+  val isSearching: Boolean = false,
+  val isPlanning: Boolean = false,
+  val errorToast: String? = null,
+  val originDisambig: List<PlaceItem> = emptyList(),
+  val destDisambig: List<PlaceItem> = emptyList(),
+  val pendingSaveSlot: SavedSlot? = null,
+
+  // Planned route & expandable cards
+  val recommended: JourneyModel? = null,
+  val alternatives: List<JourneyModel> = emptyList(),
+  val spineExpanded: Boolean = false,
+
+  // Active turn-by-turn trip & completion
+  val activeTrip: ActiveTripState? = null,
+  val activeExpanded: Boolean = false,
+  val showEndTripConfirm: Boolean = false,
+  val completedMinutes: Int? = null,
+
+  // Network & persistence
+  val lineBoard: List<LineStatusItem> = emptyList(),
+  val lineBoardUpdatedAtMs: Long = 0L,
+  val savedPlaces: List<SavedPlaceModel> = emptyList(),
+  val recentTrips: List<RecentTripModel> = emptyList()
+) {
+  val disruptedLinesCount: Int
+    get() = lineBoard.count { it.mode != TransportMode.BUS && !it.isGoodService }
+
+  val hasLiveLondonOrigin: Boolean
+    get() = liveGps != null && !gpsOutsideLondon && !customOriginOverride
+}
+
+class WaylineViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val store = LocalStore(application)
+  private val repo = TflRepository()
+  private val connectivityManager =
+    application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+  private val initialFilter = store.loadDefaultFilter()
+
+  private val _state = MutableStateFlow(
+    WaylineUiState(
+      themeMode = store.loadTheme(),
+      is3D = store.loadIs3D(),
+      reducedMotion = store.loadReducedMotion(),
+      defaultFilter = initialFilter,
+      filter = initialFilter,
+      isOnline = checkCurrentlyOnline(),
+      savedPlaces = store.loadSavedPlaces(),
+      recentTrips = store.loadRecentTrips()
+    )
+  )
+  val state: StateFlow<WaylineUiState> = _state.asStateFlow()
+
+  private var searchJob: Job? = null
+  private var planJob: Job? = null
+  private var monitorJob: Job? = null
+  private var networkLoopJob: Job? = null
+  private var gpsLoopJob: Job? = null
+  private var listenerRegistered = false
+  private var isInForeground = true
+  private var lastPreviewReplanAtMs = 0L
+
+  private val liveLocationListener = LocationListener { location ->
+    handleIncomingAndroidLocation(location)
+  }
+
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) {
+      val wasOffline = !_state.value.isOnline
+      _state.update { it.copy(isOnline = true, errorToast = if (wasOffline) null else it.errorToast) }
+      if (wasOffline && isInForeground) {
+        refreshLineBoard()
+        if (_state.value.surface == DockSurface.ACTIVE_TRIP) {
+          fetchArrivalsForCurrentStopIfNeeded()
+        }
+      }
+    }
+
+    override fun onLost(network: Network) {
+      _state.update { it.copy(isOnline = checkCurrentlyOnline()) }
+    }
+  }
+
+  init {
+    registerConnectivityMonitor()
+    refreshLineBoard()
+    startBackgroundNetworkLoop()
+  }
+
+  override fun onCleared() {
+    stopLocationUpdates()
+    networkLoopJob?.cancel()
+    monitorJob?.cancel()
+    runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+    super.onCleared()
+  }
+
+  private fun checkCurrentlyOnline(): Boolean {
+    val cm = connectivityManager ?: return true
+    val active = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(active) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+  }
+
+  private fun registerConnectivityMonitor() {
+    runCatching {
+      connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+    }
+  }
+
+  /**
+   * Pauses GPS radio and background TfL polling when app leaves foreground (ON_STOP),
+   * and resumes fresh tracking immediately when returning to foreground (ON_START).
+   */
+  fun setAppForeground(foreground: Boolean) {
+    if (isInForeground == foreground) return
+    isInForeground = foreground
+    if (foreground) {
+      _state.update { it.copy(isOnline = checkCurrentlyOnline()) }
+      if (_state.value.hasLocationPermission) {
+        startLocationUpdatesInternal()
+      }
+      refreshLineBoard()
+      startBackgroundNetworkLoop()
+      if (_state.value.activeTrip != null && _state.value.surface == DockSurface.ACTIVE_TRIP) {
+        startActiveTripMonitor()
+      }
+    } else {
+      stopLocationUpdates()
+      networkLoopJob?.cancel()
+      monitorJob?.cancel()
+    }
+  }
+
+  private fun startBackgroundNetworkLoop() {
+    networkLoopJob?.cancel()
+    networkLoopJob = viewModelScope.launch {
+      var backoffMs = 75_000L
+      while (isActive && isInForeground) {
+        delay(backoffMs)
+        if (!_state.value.isOnline) continue
+        val ok = refreshLineBoardSuspend()
+        backoffMs = if (ok) 75_000L else (backoffMs * 2).coerceAtMost(240_000L)
+      }
+    }
+  }
+
+  fun refreshLineBoard() {
+    if (!_state.value.isOnline) return
+    viewModelScope.launch {
+      refreshLineBoardSuspend()
+    }
+  }
+
+  private suspend fun refreshLineBoardSuspend(): Boolean {
+    val currentJourney = _state.value.activeTrip?.journey ?: _state.value.recommended
+    val activeLines = currentJourney?.legs
+      ?.mapNotNull { it.lineId.lowercase().takeIf(String::isNotBlank) }
+      ?.toSet()
+      .orEmpty()
+    val res = repo.fetchLineBoardResult(activeLines)
+    if (res.isSuccess) {
+      val lines = res.getOrDefault(emptyList())
+      if (lines.isNotEmpty()) {
+        _state.update { it.copy(lineBoard = lines, lineBoardUpdatedAtMs = System.currentTimeMillis()) }
+      }
+      return true
+    }
+    return false
+  }
+
+  fun onLocationPermissionResult(hasPermission: Boolean) {
+    _state.update { it.copy(hasLocationPermission = hasPermission) }
+    if (!hasPermission) {
+      _state.update { it.copy(editingOrigin = true) }
+      return
+    }
+    if (isInForeground) {
+      startLocationUpdatesInternal()
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startLocationUpdatesInternal() {
+    val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+      ?: return
+
+    if (!listenerRegistered) {
+      val providers = buildList {
+        add(LocationManager.GPS_PROVIDER)
+        add(LocationManager.NETWORK_PROVIDER)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          add(LocationManager.FUSED_PROVIDER)
+        }
+      }
+      providers.forEach { provider ->
+        runCatching {
+          if (lm.isProviderEnabled(provider)) {
+            lm.requestLocationUpdates(
+              provider,
+              5_000L,
+              3f,
+              liveLocationListener,
+              Looper.getMainLooper()
+            )
+          }
+        }
+      }
+      listenerRegistered = true
+    }
+
+    pollBestKnownLocation(lm)
+    if (gpsLoopJob?.isActive != true) {
+      gpsLoopJob = viewModelScope.launch {
+        while (isActive && isInForeground) {
+          delay(6_000L)
+          pollBestKnownLocation(lm)
+        }
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun pollBestKnownLocation(lm: LocationManager) {
+    val candidates = buildList {
+      runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(::add)
+      runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()?.let(::add)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()?.let(::add)
+      }
+    }
+    val freshest = candidates.maxByOrNull { it.time }
+    if (freshest != null) {
+      handleIncomingAndroidLocation(freshest)
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val ageMs = freshest?.let { System.currentTimeMillis() - it.time } ?: Long.MAX_VALUE
+      if (ageMs > 5_000L) {
+        val provider = when {
+          runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) ->
+            LocationManager.GPS_PROVIDER
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) ->
+            LocationManager.FUSED_PROVIDER
+          else -> LocationManager.NETWORK_PROVIDER
+        }
+        runCatching {
+          lm.getCurrentLocation(provider, null, getApplication<Application>().mainExecutor) { loc ->
+            if (loc != null) handleIncomingAndroidLocation(loc)
+          }
+        }
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopLocationUpdates() {
+    gpsLoopJob?.cancel()
+    if (listenerRegistered) {
+      val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+      runCatching { lm?.removeUpdates(liveLocationListener) }
+      listenerRegistered = false
+    }
+  }
+
+  private fun handleIncomingAndroidLocation(loc: Location) {
+    onLiveGpsCoordinate(GeoPoint(loc.latitude, loc.longitude))
+  }
+
+  fun onLiveGpsCoordinate(pt: GeoPoint) {
+    val inLondon = TransitEngine.isInsideLondonNetwork(pt.lat, pt.lon)
+    if (!inLondon) {
+      _state.update { s ->
+        s.copy(
+          gpsOutsideLondon = true,
+          editingOrigin = s.origin == null
+        )
+      }
+      return
+    }
+
+    val gpsPlace = buildGpsPlace(pt)
+    val before = _state.value
+    val shouldAutoSetOrigin = !before.customOriginOverride
+
+    _state.update { s ->
+      s.copy(
+        liveGps = pt,
+        gpsOutsideLondon = false,
+        origin = if (shouldAutoSetOrigin) gpsPlace else s.origin,
+        originText = if (shouldAutoSetOrigin) gpsPlace.name else s.originText,
+        editingOrigin = if (shouldAutoSetOrigin) false else s.editingOrigin,
+        activeField = if (shouldAutoSetOrigin && s.activeField == SearchField.ORIGIN) SearchField.DESTINATION else s.activeField
+      )
+    }
+
+    val cur = _state.value
+
+    if (cur.surface == DockSurface.SEARCH && cur.destination != null && cur.origin != null && !cur.isPlanning && cur.pendingSaveSlot == null && cur.suggestions.isEmpty() && cur.destDisambig.isEmpty() && cur.isOnline) {
+      planCurrentRoute()
+      return
+    }
+
+    if (cur.surface == DockSurface.PREVIEW && !cur.customOriginOverride && cur.recommended != null && !cur.isPlanning && cur.isOnline) {
+      val prevStart = cur.recommended.origin.point ?: cur.recommended.allPoints.firstOrNull()
+      val now = System.currentTimeMillis()
+      if (prevStart != null && TransitEngine.haversineMetres(pt, prevStart) > 150 && now - lastPreviewReplanAtMs > 20_000L) {
+        lastPreviewReplanAtMs = now
+        planCurrentRoute()
+        return
+      }
+    }
+
+    val trip = cur.activeTrip
+    if (cur.surface == DockSurface.ACTIVE_TRIP && trip != null) {
+      val decision = TransitEngine.evaluateLiveGpsUpdate(trip, pt)
+      if (decision.autoFinished) {
+        _state.update { it.copy(activeTrip = decision.updatedTrip) }
+        finishTrip()
+        return
+      }
+
+      _state.update { it.copy(activeTrip = decision.updatedTrip) }
+
+      if (decision.phaseOrLegChanged && cur.isOnline) {
+        fetchArrivalsForCurrentStopIfNeeded()
+      }
+
+      val now = System.currentTimeMillis()
+      if (decision.triggerOffRouteReplan && cur.isOnline && now - decision.updatedTrip.lastRerouteAtMs >= 25_000L) {
+        viewModelScope.launch {
+          replanFromLivePosition(pt, reasonPrefix = "Updated from your location")
+        }
+      }
+    }
+  }
+
+  private fun buildGpsPlace(pt: GeoPoint): PlaceItem = PlaceItem(
+    id = "${"%.6f".format(pt.lat)},${"%.6f".format(pt.lon)}",
+    name = "Current location",
+    subtitle = "Live GPS",
+    point = pt,
+    isGps = true
+  )
+
+  fun toggle3D() {
+    val next = !_state.value.is3D
+    store.saveIs3D(next)
+    _state.update { it.copy(is3D = next) }
+  }
+
+  fun setTheme(mode: ThemeMode) {
+    store.saveTheme(mode)
+    _state.update { it.copy(themeMode = mode) }
+  }
+
+  fun setDefaultFilter(filter: RouteFilter) {
+    store.saveDefaultFilter(filter)
+    _state.update { it.copy(defaultFilter = filter, filter = filter) }
+  }
+
+  fun setReducedMotion(enabled: Boolean) {
+    store.saveReducedMotion(enabled)
+    _state.update { it.copy(reducedMotion = enabled) }
+  }
+
+  fun dismissErrorToast() {
+    _state.update { it.copy(errorToast = null) }
+  }
+
+  fun dismissRerouteNotice() {
+    _state.update { s ->
+      s.copy(activeTrip = s.activeTrip?.copy(rerouteBanner = null, rerouteNotice = null))
+    }
+  }
+
+  fun onUserDraggedMap() {
+    if (_state.value.followUser) {
+      _state.update { it.copy(followUser = false) }
+    }
+  }
+
+  fun recenterMap() {
+    _state.update {
+      it.copy(
+        followUser = true,
+        recenterTick = it.recenterTick + 1
+      )
+    }
+  }
+
+  fun stepZoom(delta: Double) {
+    _state.update {
+      it.copy(
+        zoomStepDelta = delta,
+        zoomStepTick = it.zoomStepTick + 1
+      )
+    }
+  }
+
+  fun replayRoute() {
+    _state.update { it.copy(replayTick = it.replayTick + 1) }
+  }
+
+  fun openOverlay(sheet: OverlaySheet) {
+    if (sheet == OverlaySheet.LINE_BOARD) refreshLineBoard()
+    _state.update { it.copy(overlay = sheet) }
+  }
+
+  fun closeOverlay() {
+    _state.update { it.copy(overlay = OverlaySheet.NONE) }
+  }
+
+  fun enableOriginOverride() {
+    _state.update {
+      it.copy(
+        editingOrigin = true,
+        activeField = SearchField.ORIGIN,
+        originText = if (it.origin?.isGps == true) "" else it.originText,
+        suggestions = emptyList()
+      )
+    }
+  }
+
+  fun useLiveOrigin() {
+    val pt = _state.value.liveGps
+    if (pt != null && !_state.value.gpsOutsideLondon) {
+      val gpsPlace = buildGpsPlace(pt)
+      _state.update {
+        it.copy(
+          customOriginOverride = false,
+          editingOrigin = false,
+          origin = gpsPlace,
+          originText = gpsPlace.name,
+          activeField = SearchField.DESTINATION,
+          originDisambig = emptyList(),
+          errorToast = null
+        )
+      }
+      if (_state.value.destination != null) planCurrentRoute()
+    } else {
+      _state.update {
+        it.copy(
+          customOriginOverride = false,
+          editingOrigin = true,
+          activeField = SearchField.ORIGIN,
+          errorToast = if (it.gpsOutsideLondon) "GPS outside London · pick start stop" else "Waiting for GPS · or pick start stop"
+        )
+      }
+    }
+  }
+
+  fun openSearch(focusField: SearchField = SearchField.DESTINATION, saveForSlot: SavedSlot? = null) {
+    _state.update { s ->
+      val needsOriginInput = s.origin == null && saveForSlot == null
+      s.copy(
+        surface = DockSurface.SEARCH,
+        overlay = OverlaySheet.NONE,
+        editingOrigin = s.editingOrigin || needsOriginInput,
+        activeField = if (saveForSlot != null) SearchField.DESTINATION else if (needsOriginInput && focusField == SearchField.ORIGIN) SearchField.ORIGIN else focusField,
+        pendingSaveSlot = saveForSlot,
+        suggestions = emptyList(),
+        errorToast = null
+      )
+    }
+  }
+
+  fun requestEndTripConfirm() {
+    _state.update { it.copy(showEndTripConfirm = true) }
+  }
+
+  fun cancelEndTripConfirm() {
+    _state.update { it.copy(showEndTripConfirm = false) }
+  }
+
+  fun backToIdle() {
+    monitorJob?.cancel()
+    _state.update {
+      it.copy(
+        surface = DockSurface.IDLE,
+        overlay = OverlaySheet.NONE,
+        activeTrip = null,
+        activeExpanded = false,
+        showEndTripConfirm = false,
+        pendingSaveSlot = null,
+        errorToast = null,
+        spineExpanded = false,
+        followUser = true
+      )
+    }
+  }
+
+  fun focusSearchField(field: SearchField) {
+    _state.update { it.copy(activeField = field, suggestions = emptyList()) }
+    val currentQuery = if (field == SearchField.ORIGIN) _state.value.originText else _state.value.destinationText
+    if (currentQuery.length >= 2 && !(field == SearchField.ORIGIN && _state.value.origin?.isGps == true)) {
+      triggerPlaceSearch(currentQuery)
+    }
+  }
+
+  fun onSearchQueryChanged(field: SearchField, text: String) {
+    _state.update {
+      if (field == SearchField.ORIGIN) {
+        it.copy(
+          activeField = SearchField.ORIGIN,
+          customOriginOverride = text.isNotBlank(),
+          editingOrigin = true,
+          originText = text,
+          origin = if (text.isBlank()) null else PlaceItem(id = text.trim(), name = text.trim()),
+          originDisambig = emptyList(),
+          errorToast = null
+        )
+      } else {
+        it.copy(
+          activeField = SearchField.DESTINATION,
+          destinationText = text,
+          destination = if (text.isBlank()) null else PlaceItem(id = text.trim(), name = text.trim()),
+          destDisambig = emptyList(),
+          errorToast = null
+        )
+      }
+    }
+    triggerPlaceSearch(text)
+  }
+
+  private fun triggerPlaceSearch(query: String) {
+    searchJob?.cancel()
+    val trimmed = query.trim()
+    if (trimmed.length < 2) {
+      _state.update { it.copy(suggestions = emptyList(), isSearching = false) }
+      return
+    }
+    if (!_state.value.isOnline) {
+      _state.update { it.copy(isSearching = false, errorToast = "Offline · connect to search London stops") }
+      return
+    }
+    searchJob = viewModelScope.launch {
+      _state.update { it.copy(isSearching = true) }
+      delay(180L)
+      val results = repo.searchPlaces(trimmed)
+      _state.update { it.copy(suggestions = results, isSearching = false) }
+    }
+  }
+
+  fun swapOriginAndDestination() {
+    _state.update {
+      it.copy(
+        customOriginOverride = true,
+        editingOrigin = true,
+        origin = it.destination,
+        destination = it.origin,
+        originText = it.destinationText,
+        destinationText = it.originText,
+        originDisambig = emptyList(),
+        destDisambig = emptyList(),
+        errorToast = null
+      )
+    }
+    if (_state.value.origin != null && _state.value.destination != null) {
+      planCurrentRoute()
+    }
+  }
+
+  fun selectSuggestion(place: PlaceItem) {
+    val slotToSave = _state.value.pendingSaveSlot
+    if (slotToSave != null) {
+      val updated = store.upsertSavedPlace(slotToSave, place)
+      _state.update {
+        it.copy(
+          savedPlaces = updated,
+          pendingSaveSlot = null,
+          destination = place,
+          destinationText = place.name,
+          suggestions = emptyList()
+        )
+      }
+      if (_state.value.origin != null) {
+        planCurrentRoute()
+      } else {
+        _state.update { it.copy(editingOrigin = true, activeField = SearchField.ORIGIN) }
+      }
+      return
+    }
+
+    if (_state.value.activeField == SearchField.ORIGIN) {
+      _state.update {
+        it.copy(
+          customOriginOverride = true,
+          editingOrigin = false,
+          origin = place,
+          originText = place.name,
+          suggestions = emptyList(),
+          originDisambig = emptyList(),
+          activeField = SearchField.DESTINATION
+        )
+      }
+      if (_state.value.destination != null) planCurrentRoute()
+    } else {
+      _state.update {
+        it.copy(
+          destination = place,
+          destinationText = place.name,
+          suggestions = emptyList(),
+          destDisambig = emptyList()
+        )
+      }
+      if (_state.value.origin != null) {
+        planCurrentRoute()
+      } else {
+        _state.update { it.copy(editingOrigin = true, activeField = SearchField.ORIGIN) }
+      }
+    }
+  }
+
+  fun selectFilter(filter: RouteFilter) {
+    _state.update { it.copy(filter = filter, errorToast = null) }
+    if (_state.value.origin != null && _state.value.destination != null) {
+      planCurrentRoute()
+    }
+  }
+
+  fun tapQuickSlot(slot: SavedSlot) {
+    val saved = _state.value.savedPlaces.firstOrNull { it.slot == slot }
+    if (saved == null) {
+      openSearch(focusField = SearchField.DESTINATION, saveForSlot = slot)
+      return
+    }
+    _state.update {
+      it.copy(
+        destination = saved.place,
+        destinationText = saved.place.name,
+        surface = DockSurface.SEARCH,
+        editingOrigin = it.origin == null,
+        activeField = if (it.origin == null) SearchField.ORIGIN else SearchField.DESTINATION
+      )
+    }
+    if (_state.value.origin != null) planCurrentRoute()
+  }
+
+  fun repeatTrip(trip: RecentTripModel) {
+    val liveOrigin = _state.value.liveGps?.takeIf { !_state.value.gpsOutsideLondon }?.let(::buildGpsPlace)
+    val effectiveOrigin = liveOrigin ?: trip.origin
+    _state.update {
+      it.copy(
+        customOriginOverride = liveOrigin == null && !trip.origin.isGps,
+        origin = effectiveOrigin,
+        originText = effectiveOrigin.name,
+        destination = trip.destination,
+        destinationText = trip.destination.name,
+        filter = trip.filter,
+        overlay = OverlaySheet.NONE
+      )
+    }
+    planCurrentRoute()
+  }
+
+  fun planCurrentRoute() {
+    if (!_state.value.isOnline) {
+      _state.update { it.copy(isPlanning = false, errorToast = "Offline · connect to plan a new route") }
+      return
+    }
+    val liveOrig = _state.value.liveGps
+      ?.takeIf { !_state.value.gpsOutsideLondon && !_state.value.customOriginOverride }
+      ?.let(::buildGpsPlace)
+    val orig = liveOrig ?: _state.value.origin
+    val dest = _state.value.destination
+    val filt = _state.value.filter
+    if (orig == null || dest == null) {
+      _state.update {
+        it.copy(
+          editingOrigin = orig == null,
+          errorToast = if (orig == null) "Pick start station" else "Pick destination"
+        )
+      }
+      return
+    }
+    if (orig.id.equals(dest.id, true) && orig.name.equals(dest.name, true)) {
+      _state.update { it.copy(errorToast = "Already at destination") }
+      return
+    }
+
+    planJob?.cancel()
+    planJob = viewModelScope.launch {
+      _state.update { it.copy(isPlanning = true, errorToast = null, suggestions = emptyList()) }
+      when (val res = repo.planJourney(orig, dest, filt)) {
+        is PlanOutcome.Success -> {
+          val updatedRecents = store.recordTrip(
+            RecentTripModel(
+              id = "trip-${System.currentTimeMillis()}",
+              origin = res.recommended.origin,
+              destination = res.recommended.destination,
+              durationMinutes = res.recommended.durationMinutes,
+              filter = filt,
+              timestampMs = System.currentTimeMillis()
+            )
+          )
+          _state.update {
+            it.copy(
+              isPlanning = false,
+              recommended = res.recommended,
+              alternatives = res.alternatives,
+              recentTrips = updatedRecents,
+              originDisambig = emptyList(),
+              destDisambig = emptyList(),
+              spineExpanded = false,
+              followUser = true,
+              surface = DockSurface.PREVIEW
+            )
+          }
+          refreshLineBoard()
+        }
+        is PlanOutcome.Disambiguation -> {
+          _state.update {
+            it.copy(
+              isPlanning = false,
+              editingOrigin = res.originChoices.isNotEmpty() || it.editingOrigin,
+              originDisambig = res.originChoices,
+              destDisambig = res.destinationChoices,
+              surface = DockSurface.SEARCH
+            )
+          }
+        }
+        is PlanOutcome.Empty -> {
+          _state.update { it.copy(isPlanning = false, errorToast = res.reason) }
+        }
+        is PlanOutcome.Error -> {
+          _state.update { it.copy(isPlanning = false, errorToast = res.message) }
+        }
+      }
+    }
+  }
+
+  fun toggleSpineExpanded() {
+    _state.update { it.copy(spineExpanded = !it.spineExpanded) }
+  }
+
+  fun setSpineExpanded(expanded: Boolean) {
+    _state.update { it.copy(spineExpanded = expanded) }
+  }
+
+  fun toggleActiveExpanded() {
+    _state.update { it.copy(activeExpanded = !it.activeExpanded) }
+  }
+
+  fun setActiveExpanded(expanded: Boolean) {
+    _state.update { it.copy(activeExpanded = expanded) }
+  }
+
+  fun chooseAlternative(alt: JourneyModel) {
+    val cur = _state.value.recommended
+    val pool = listOfNotNull(cur) + _state.value.alternatives
+    val inActive = _state.value.surface == DockSurface.ACTIVE_TRIP && _state.value.activeTrip != null
+    if (inActive) {
+      val prev = _state.value.activeTrip!!
+      val first = alt.legs.firstOrNull()
+      val base = ActiveTripState(
+        journey = alt,
+        previousMutedPath = prev.journey.allPoints,
+        legIndex = 0,
+        phase = if (first?.mode?.isTransit == true) TripPhase.AT_STOP else TripPhase.WALKING,
+        startedAtMs = prev.startedAtMs,
+        lastRerouteAtMs = System.currentTimeMillis(),
+        rerouteBanner = "Switched route",
+        rerouteNotice = RerouteNotice(
+          isFailure = false,
+          headline = "Route switched",
+          detail = "${alt.durationMinutes} min · ${alt.tag}",
+          timeDelta = alt.deltaLabel.takeIf { it.isNotBlank() }
+        ),
+        liveGps = _state.value.liveGps,
+        remainingLegPath = first?.path.orEmpty(),
+        liveRemainingLegMetres = first?.distanceMetres,
+        liveRemainingStops = if (first?.mode?.isTransit == true) first.intermediateStops.size + 1 else null
+      )
+      _state.update {
+        it.copy(
+          recommended = alt,
+          alternatives = pool.filterNot { item -> item.id == alt.id },
+          activeTrip = base,
+          overlay = OverlaySheet.NONE
+        )
+      }
+      fetchArrivalsForCurrentStopIfNeeded()
+    } else {
+      _state.update {
+        it.copy(
+          recommended = alt,
+          alternatives = pool.filterNot { item -> item.id == alt.id },
+          overlay = OverlaySheet.NONE,
+          spineExpanded = false,
+          surface = DockSurface.PREVIEW
+        )
+      }
+    }
+  }
+
+  fun startActiveTrip() {
+    val journey = _state.value.recommended ?: return
+    val firstLeg = journey.legs.firstOrNull() ?: return
+    val initialPhase = if (firstLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING
+    val currentGps = _state.value.liveGps
+
+    val baseTrip = ActiveTripState(
+      journey = journey,
+      legIndex = 0,
+      phase = initialPhase,
+      startedAtMs = System.currentTimeMillis(),
+      liveGps = currentGps,
+      remainingLegPath = firstLeg.path,
+      liveRemainingLegMetres = firstLeg.distanceMetres,
+      liveRemainingStops = if (firstLeg.mode.isTransit) firstLeg.intermediateStops.size + 1 else null
+    )
+    val hydrated = if (currentGps != null && !_state.value.gpsOutsideLondon) {
+      TransitEngine.evaluateLiveGpsUpdate(baseTrip, currentGps).updatedTrip
+    } else baseTrip
+
+    _state.update {
+      it.copy(
+        activeTrip = hydrated,
+        activeExpanded = false,
+        showEndTripConfirm = false,
+        surface = DockSurface.ACTIVE_TRIP,
+        overlay = OverlaySheet.NONE,
+        spineExpanded = false,
+        followUser = true
+      )
+    }
+    startActiveTripMonitor()
+  }
+
+  private fun fetchArrivalsForCurrentStopIfNeeded() {
+    if (!_state.value.isOnline) return
+    viewModelScope.launch {
+      fetchArrivalsSuspend()
+    }
+  }
+
+  private suspend fun fetchArrivalsSuspend(): Boolean {
+    val trip = _state.value.activeTrip ?: return true
+    val leg = trip.currentLeg ?: return true
+    if (!leg.mode.isTransit || leg.fromStopId == null || trip.phase == TripPhase.ON_BOARD) return true
+    val res = repo.fetchArrivalsResult(leg.fromStopId, leg.lineId, leg.direction, leg.towards)
+    if (res.isSuccess) {
+      _state.update { s ->
+        s.copy(
+          activeTrip = s.activeTrip?.copy(
+            liveArrivals = res.getOrDefault(emptyList()),
+            arrivalsUpdatedAtMs = System.currentTimeMillis()
+          )
+        )
+      }
+      return true
+    }
+    return false
+  }
+
+  private fun startActiveTripMonitor() {
+    monitorJob?.cancel()
+    monitorJob = viewModelScope.launch {
+      var ticks = 0
+      var backoffMs = 15_000L
+      while (isActive && isInForeground) {
+        if (_state.value.activeTrip == null) break
+        if (_state.value.isOnline) {
+          val ok = fetchArrivalsSuspend()
+          backoffMs = if (ok) 15_000L else (backoffMs * 2).coerceAtMost(120_000L)
+        }
+        delay(backoffMs)
+        ticks++
+
+        if (ticks % 3 == 0 && _state.value.isOnline) {
+          checkActiveDisruptionsAndReroute(manual = false)
+        }
+      }
+    }
+  }
+
+  fun advanceTripStep() {
+    val trip = _state.value.activeTrip ?: return
+    val nextLeg = trip.nextLeg
+
+    when (trip.phase) {
+      TripPhase.WALKING -> {
+        if (nextLeg == null) {
+          finishTrip()
+        } else {
+          val updated = trip.copy(
+            legIndex = trip.legIndex + 1,
+            phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
+            travelledLegPath = emptyList(),
+            remainingLegPath = nextLeg.path,
+            liveRemainingLegMetres = nextLeg.distanceMetres,
+            liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+            legProgressFraction = 0f,
+            liveArrivals = emptyList(),
+            rerouteBanner = null,
+            rerouteNotice = null,
+            offRouteStrikes = 0
+          )
+          _state.update { it.copy(activeTrip = updated) }
+          startActiveTripMonitor()
+        }
+      }
+      TripPhase.AT_STOP -> {
+        _state.update {
+          it.copy(
+            activeTrip = trip.copy(
+              phase = TripPhase.ON_BOARD,
+              rerouteBanner = null,
+              rerouteNotice = null,
+              offRouteStrikes = 0
+            )
+          )
+        }
+      }
+      TripPhase.ON_BOARD -> {
+        if (nextLeg == null) {
+          finishTrip()
+        } else {
+          val updated = trip.copy(
+            legIndex = trip.legIndex + 1,
+            phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
+            travelledLegPath = emptyList(),
+            remainingLegPath = nextLeg.path,
+            liveRemainingLegMetres = nextLeg.distanceMetres,
+            liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+            legProgressFraction = 0f,
+            liveArrivals = emptyList(),
+            rerouteBanner = null,
+            rerouteNotice = null,
+            offRouteStrikes = 0
+          )
+          _state.update { it.copy(activeTrip = updated) }
+          startActiveTripMonitor()
+        }
+      }
+      TripPhase.ARRIVED -> finishTrip()
+    }
+  }
+
+  fun manualRerouteNow() {
+    if (!_state.value.isOnline) {
+      _state.update { s ->
+        s.copy(
+          activeTrip = s.activeTrip?.copy(
+            rerouteNotice = RerouteNotice(
+              isFailure = true,
+              headline = "Offline — keeping current route",
+              detail = "Reconnect to check live alternatives"
+            )
+          )
+        )
+      }
+      return
+    }
+    viewModelScope.launch {
+      val pt = _state.value.liveGps?.takeIf { !_state.value.gpsOutsideLondon }
+      if (pt != null && _state.value.activeTrip?.phase != TripPhase.ON_BOARD) {
+        replanFromLivePosition(pt, reasonPrefix = "Updated from your location")
+      } else {
+        checkActiveDisruptionsAndReroute(manual = true)
+      }
+    }
+  }
+
+  private suspend fun replanFromLivePosition(pt: GeoPoint, reasonPrefix: String) {
+    val trip = _state.value.activeTrip ?: return
+    val now = System.currentTimeMillis()
+    val origin = if (trip.phase == TripPhase.ON_BOARD) {
+      TransitEngine.resolveMidTransitOrigin(trip.copy(liveGps = pt))
+    } else {
+      buildGpsPlace(pt)
+    }
+
+    when (val res = repo.planJourney(origin, trip.journey.destination, _state.value.filter)) {
+      is PlanOutcome.Success -> {
+        val candidate = res.recommended
+        val first = candidate.legs.firstOrNull()
+        val viaLabel = candidate.legs.firstOrNull { it.mode.isTransit }?.lineLabel ?: "Walk"
+        val diff = candidate.durationMinutes - trip.remainingMinutes
+        val diffStr = when {
+          diff > 0 -> "+${diff}m"
+          diff < 0 -> "${diff}m"
+          else -> "Same ETA"
+        }
+        val base = ActiveTripState(
+          journey = candidate,
+          previousMutedPath = trip.journey.allPoints,
+          legIndex = 0,
+          phase = if (first?.mode?.isTransit == true) TripPhase.AT_STOP else TripPhase.WALKING,
+          startedAtMs = trip.startedAtMs,
+          lastRerouteAtMs = now,
+          rerouteBanner = "$reasonPrefix · via $viaLabel",
+          rerouteNotice = RerouteNotice(
+            isFailure = false,
+            headline = "$reasonPrefix · via $viaLabel",
+            detail = "${candidate.durationMinutes} min · ${candidate.tag}",
+            timeDelta = diffStr
+          ),
+          liveArrivals = emptyList(),
+          liveGps = pt,
+          remainingLegPath = first?.path.orEmpty(),
+          liveRemainingLegMetres = first?.distanceMetres,
+          liveRemainingStops = if (first?.mode?.isTransit == true) first.intermediateStops.size + 1 else null
+        )
+        val hydrated = TransitEngine.evaluateLiveGpsUpdate(base, pt).updatedTrip
+        _state.update {
+          it.copy(
+            recommended = candidate,
+            alternatives = res.alternatives,
+            activeTrip = hydrated
+          )
+        }
+        fetchArrivalsForCurrentStopIfNeeded()
+      }
+      is PlanOutcome.Empty -> {
+        _state.update { s ->
+          s.copy(
+            activeTrip = s.activeTrip?.copy(
+              lastRerouteAtMs = now,
+              rerouteNotice = RerouteNotice(
+                isFailure = true,
+                headline = "No replacement route found",
+                detail = res.reason
+              )
+            )
+          )
+        }
+      }
+      is PlanOutcome.Error -> {
+        _state.update { s ->
+          s.copy(
+            activeTrip = s.activeTrip?.copy(
+              lastRerouteAtMs = now,
+              rerouteNotice = RerouteNotice(
+                isFailure = true,
+                headline = "Could not recalculate route",
+                detail = res.message
+              )
+            )
+          )
+        }
+      }
+      is PlanOutcome.Disambiguation -> Unit
+    }
+  }
+
+  private suspend fun checkActiveDisruptionsAndReroute(manual: Boolean) {
+    val trip = _state.value.activeTrip ?: return
+    val now = System.currentTimeMillis()
+    if (!manual && now - trip.lastRerouteAtMs < 90_000L) return
+
+    val origin = TransitEngine.resolveMidTransitOrigin(trip)
+    when (val res = repo.planJourney(origin, trip.journey.destination, _state.value.filter)) {
+      is PlanOutcome.Success -> {
+        val candidate = res.recommended
+        val sameRoute = candidate.id == trip.journey.id
+        if (manual || (!sameRoute && (trip.journey.isBlocked || candidate.durationMinutes + 4 <= trip.remainingMinutes))) {
+          val first = candidate.legs.firstOrNull()
+          val diff = candidate.durationMinutes - trip.remainingMinutes
+          val diffTag = if (diff > 0) "+${diff}m" else "${diff}m"
+          val viaLabel = candidate.legs.firstOrNull { it.mode.isTransit }?.lineLabel ?: "Walk"
+          val reasonText = if (trip.journey.isBlocked) "Avoids reported disruption" else "Faster route found"
+          _state.update {
+            it.copy(
+              recommended = candidate,
+              alternatives = res.alternatives,
+              activeTrip = trip.copy(
+                journey = candidate,
+                previousMutedPath = trip.journey.allPoints,
+                legIndex = 0,
+                phase = if (first?.mode?.isTransit == true) TripPhase.AT_STOP else TripPhase.WALKING,
+                travelledLegPath = emptyList(),
+                remainingLegPath = first?.path.orEmpty(),
+                lastRerouteAtMs = now,
+                rerouteBanner = "Rerouted via $viaLabel ($diffTag)",
+                rerouteNotice = RerouteNotice(
+                  isFailure = false,
+                  headline = "Route changed · via $viaLabel",
+                  detail = reasonText,
+                  timeDelta = diffTag
+                ),
+                liveArrivals = emptyList(),
+                offRouteStrikes = 0
+              )
+            )
+          }
+          fetchArrivalsForCurrentStopIfNeeded()
+        }
+      }
+      is PlanOutcome.Empty -> if (manual || trip.journey.isBlocked) {
+        _state.update { s ->
+          s.copy(
+            activeTrip = s.activeTrip?.copy(
+              lastRerouteAtMs = now,
+              rerouteNotice = RerouteNotice(
+                isFailure = true,
+                headline = "No replacement route available",
+                detail = res.reason
+              )
+            )
+          )
+        }
+      }
+      is PlanOutcome.Error -> if (manual) {
+        _state.update { s ->
+          s.copy(
+            activeTrip = s.activeTrip?.copy(
+              lastRerouteAtMs = now,
+              rerouteNotice = RerouteNotice(
+                isFailure = true,
+                headline = "Live check failed",
+                detail = res.message
+              )
+            )
+          )
+        }
+      }
+      is PlanOutcome.Disambiguation -> Unit
+    }
+  }
+
+  fun finishTrip() {
+    monitorJob?.cancel()
+    val trip = _state.value.activeTrip ?: return
+    val mins = ((System.currentTimeMillis() - trip.startedAtMs) / 60_000L).toInt().coerceAtLeast(1)
+    _state.update {
+      it.copy(
+        activeTrip = null,
+        activeExpanded = false,
+        showEndTripConfirm = false,
+        completedMinutes = mins,
+        surface = DockSurface.ARRIVED
+      )
+    }
+  }
+
+  fun saveDestinationToSlot(slot: SavedSlot) {
+    val dest = _state.value.recommended?.destination ?: _state.value.destination ?: return
+    val updated = store.upsertSavedPlace(slot, dest)
+    _state.update { it.copy(savedPlaces = updated) }
+  }
+
+  fun deleteSavedPlace(id: String) {
+    _state.update { it.copy(savedPlaces = store.removeSavedPlace(id)) }
+  }
+
+  fun deleteRecentTrip(id: String) {
+    _state.update { it.copy(recentTrips = store.removeRecentTrip(id)) }
+  }
+
+  fun wipePrivacyData() {
+    store.wipeAllUserData()
+    _state.update { it.copy(savedPlaces = emptyList(), recentTrips = emptyList()) }
+  }
+}

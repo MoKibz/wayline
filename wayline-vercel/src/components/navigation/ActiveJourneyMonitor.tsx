@@ -1,0 +1,276 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { MONITORING_CONFIG } from '@/domain/constants';
+import {
+  buildNextActionInstruction,
+  detectRouteDeviation,
+  resolveReplanOrigin,
+} from '@/domain/rerouting';
+import type { RerouteReason } from '@/domain/types';
+import { waylineApi } from '@/lib/api-client';
+import { useWaylineStore } from '@/store/wayline-store';
+
+export function speakGuidance(text: string, enabled: boolean) {
+  if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'en-GB';
+    utterance.rate = 1.0;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // Speech synthesis unavailable
+  }
+}
+
+/**
+ * Headless foreground-aware live GPS (5–10s) & active disruption monitor.
+ * Follows the user's live browser location automatically when permission is granted,
+ * pauses cleanly when the tab is hidden to save battery, and triggers automatic
+ * disruption/off-route replanning during active trips.
+ */
+export function ActiveJourneyMonitor() {
+  const activeSession = useWaylineStore((s) => s.activeSession);
+  const settings = useWaylineStore((s) => s.settings);
+  const isOffline = useWaylineStore((s) => s.isOffline);
+  const pendingOffRouteReplan = useWaylineStore((s) => s.pendingOffRouteReplan);
+  const onLiveGpsCoordinate = useWaylineStore((s) => s.onLiveGpsCoordinate);
+  const setLocationPermission = useWaylineStore((s) => s.setLocationPermission);
+  const applyRerouteResult = useWaylineStore((s) => s.applyRerouteResult);
+  const clearOffRouteFlag = useWaylineStore((s) => s.clearOffRouteFlag);
+
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const failureCountRef = useRef(0);
+  const checkingRef = useRef(false);
+  const lastStepSpokenRef = useRef('');
+
+  // Optional voice guidance when active journey stage changes
+  useEffect(() => {
+    if (!activeSession?.isActive || !settings.voiceGuidance) return;
+    const step = buildNextActionInstruction(
+      activeSession.journey,
+      activeSession.progress
+    );
+    const key = `${activeSession.journey.id}:${activeSession.progress.currentLegIndex}:${activeSession.progress.phase}`;
+    if (key !== lastStepSpokenRef.current) {
+      lastStepSpokenRef.current = key;
+      speakGuidance(`${step.headline}. ${step.subline}`, true);
+    }
+  }, [activeSession, settings.voiceGuidance]);
+
+  // Continuous 6-second foreground live GPS following (zero manual origin entry needed!)
+  useEffect(() => {
+    if (
+      !settings.locationEnabled ||
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation
+    ) {
+      return;
+    }
+
+    let watchId: number | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let disposed = false;
+
+    const handlePos = ({ coords }: GeolocationPosition) => {
+      if (disposed) return;
+      setLocationPermission(true);
+      onLiveGpsCoordinate({
+        lat: coords.latitude,
+        lon: coords.longitude,
+        accuracy: coords.accuracy,
+      });
+    };
+
+    const handleErr = (err: GeolocationPositionError) => {
+      if (disposed) return;
+      if (err.code === 1) {
+        setLocationPermission(false);
+      }
+    };
+
+    const startTracking = () => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden)) return;
+      if (watchId === null) {
+        watchId = navigator.geolocation.watchPosition(handlePos, handleErr, {
+          enableHighAccuracy: true,
+          maximumAge: 6_000,
+          timeout: 10_000,
+        });
+      }
+      if (pollTimer === null) {
+        pollTimer = setInterval(() => {
+          if (disposed || (typeof document !== 'undefined' && document.hidden)) return;
+          navigator.geolocation.getCurrentPosition(handlePos, handleErr, {
+            enableHighAccuracy: true,
+            maximumAge: 5_000,
+            timeout: 8_000,
+          });
+        }, 6_000);
+      }
+    };
+
+    const stopTracking = () => {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    startTracking();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopTracking();
+      } else {
+        startTracking();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      disposed = true;
+      stopTracking();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [settings.locationEnabled, onLiveGpsCoordinate, setLocationPermission]);
+
+  // Immediate off-route replan when 2 consecutive 6-second GPS readings confirm deviation
+  useEffect(() => {
+    if (!pendingOffRouteReplan || !activeSession?.isActive || isOffline || checkingRef.current) {
+      return;
+    }
+    clearOffRouteFlag();
+    checkingRef.current = true;
+    const replanOrigin = resolveReplanOrigin(
+      activeSession.journey,
+      activeSession.progress,
+      activeSession.progress.lastKnownGps
+    );
+    void waylineApi
+      .replanJourney({
+        currentJourneyId: activeSession.journey.id,
+        destination: activeSession.journey.destination,
+        preferences: activeSession.preferences,
+        currentLegIndex: activeSession.progress.currentLegIndex,
+        phase: activeSession.progress.phase,
+        replanOrigin,
+        explicitReason: 'deviation_detected',
+        lastReroutedAt: activeSession.lastReroutedAt,
+      })
+      .then((res) => {
+        if (res.reroute?.triggered) {
+          applyRerouteResult(res.reroute);
+        }
+      })
+      .catch(() => {
+        // Non-blocking retry on next interval
+      })
+      .finally(() => {
+        checkingRef.current = false;
+      });
+  }, [pendingOffRouteReplan, activeSession, isOffline, applyRerouteResult, clearOffRouteFlag]);
+
+  // Adaptive disruption polling with exponential backoff & visibility suspension
+  useEffect(() => {
+    if (!activeSession?.isActive || isOffline) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const runCheck = async (explicitReason?: RerouteReason) => {
+      const current = useWaylineStore.getState().activeSession;
+      if (
+        cancelled ||
+        !current?.isActive ||
+        checkingRef.current ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
+        return;
+      }
+
+      checkingRef.current = true;
+      try {
+        const gps = current.progress.lastKnownGps;
+        const deviated =
+          !explicitReason && gps
+            ? detectRouteDeviation(current.journey, current.progress, gps)
+            : false;
+
+        const replanOrigin = resolveReplanOrigin(
+          current.journey,
+          current.progress,
+          gps
+        );
+
+        const res = await waylineApi.replanJourney({
+          currentJourneyId: current.journey.id,
+          destination: current.journey.destination,
+          preferences: current.preferences,
+          currentLegIndex: current.progress.currentLegIndex,
+          phase: current.progress.phase,
+          replanOrigin,
+          explicitReason: explicitReason || (deviated ? 'deviation_detected' : undefined),
+          lastReroutedAt: current.lastReroutedAt,
+        });
+
+        failureCountRef.current = 0;
+
+        if (!cancelled && res.reroute?.triggered) {
+          applyRerouteResult(res.reroute);
+          const msg = `${res.reroute.headline}. ${res.reroute.explanation} ${res.reroute.nextAction}`;
+          setLiveAnnouncement(msg);
+          speakGuidance(msg, useWaylineStore.getState().settings.voiceGuidance);
+        }
+      } catch {
+        failureCountRef.current = Math.min(4, failureCountRef.current + 1);
+      } finally {
+        checkingRef.current = false;
+        if (!cancelled) {
+          const backoffFactor = Math.pow(2, failureCountRef.current);
+          const nextDelay = Math.min(
+            240_000,
+            MONITORING_CONFIG.activeDisruptionRefreshMs * backoffFactor
+          );
+          timer = setTimeout(() => void runCheck(), nextDelay);
+        }
+      }
+    };
+
+    timer = setTimeout(
+      () => void runCheck(),
+      MONITORING_CONFIG.activeDisruptionRefreshMs
+    );
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void runCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeSession?.isActive, isOffline, applyRerouteResult]);
+
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      aria-atomic="true"
+      className="sr-only"
+    >
+      {liveAnnouncement}
+    </div>
+  );
+}

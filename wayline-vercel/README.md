@@ -1,30 +1,91 @@
 # Wayline
 
-Wayline picks one London journey, shows where to go first and checks for changes while a trip is open. The animated example can run without live TfL access.
+**Less thinking. More moving.**
 
-## Set up the TfL key
+Wayline is a disruption-aware public transport navigation application for Greater London, powered by the **Transport for London (TfL) Unified API**.
 
-1. Sign up at https://api-portal.tfl.gov.uk/signup and apply for the 500 requests per minute product at https://api-portal.tfl.gov.uk/products.
-2. Copy your subscription key. For local use, copy `.env.example` to `.env.local` and enter `TFL_APP_KEY=your_subscription_key`.
-3. Keep `.env.local` private. The Vercel functions read `TFL_APP_KEY` on the server and send it to TfL as `app_key`.
+Instead of overwhelming travellers with a wall of route choices, Wayline recommends **one clear journey**, explains *why* it was chosen, verifies **bus stop and station closures** at the stop/direction level, visualises the route in an **interactive 3D London miniature** (with a full **2D MapLibre GL street map** toggle and automatic fallback), and continuously monitors active journeys to provide plain-language **disruption recovery**.
 
-`TFL_APP_KEY` is the only application environment variable. The code defaults to TfL's anonymous access tier when the variable is empty.
+---
 
-## Run locally
+## Features
 
-Use Node.js 24. Run `npm run dev`, then open `http://127.0.0.1:8421`. Restart the server after editing `.env.local`. Run `npm test` for the routing, status and function tests.
+- **Decision-First Journey Planning**: Supports London stations, interchange hubs, bus stops, UK postcodes (`postcodes.io` + TfL), street addresses, and landmarks/POIs with area and mode disambiguation.
+- **Transport Preferences & Strict Mode Enforcement**: `Fastest route`, `Bus only` (mapped to verified TfL `mode=bus`), `Rail only`, `Fewest changes`, `Least walking`, `Step-free` (`accessibilityPreference`), and granular per-mode filters (`Underground`, `Bus`, `Elizabeth line`, `Overground`, `DLR`, `Tram`, `National Rail`).
+- **5-State Bus Stop Closure Detection**: Evaluates boarding, interchange, and alighting stops using unique NaPTAN/ATCO identifiers, line IDs, and `inbound`/`outbound` travel direction (`No reported disruption`, `Reported closure`, `Restricted service`, `Reported diversion`, `Status unavailable`). When a boarding bus stop is reported closed, verifies an open adjacent stop on `/Line/{id}/Route/Sequence/{direction}`.
+- **Granular Station Disruption Scope Engine**: Differentiates full station closures, line suspensions, trains non-stopping (pass-through remains valid), entry-only/exit-only restrictions, and lift/step-free failures (only invalidating routes when step-free routing is requested).
+- **Active Journey Navigation & Mid-Transit Rerouting**: Dedicated `NEXT STEP` navigation screen with walking distances, manual stage confirmations (`Arrived at stop`, `Boarded bus/train`, `Got off`, `I've arrived`), live `/StopPoint/{id}/Arrivals` predictions, cooldown-protected automatic rerouting (accounting for the next practical alighting stop when already aboard a bus or train), and spoken voice guidance.
+- **Interactive 3D London Scene + 2D MapLibre Fallback**: Geographically projected React Three Fiber 3D cityscape with low-poly London double-decker buses, Tube/Elizabeth line trains, bus shelters, station portals, skippable/replayable route preview, disruption ghost-route crossfade, reduced-motion compliance, and 1-tap 2D MapLibre vector map switch.
+- **Live Disruption Explorer, Saved Places, History & Installable PWA**: Mode-filtered London disruption board highlighting disruptions affecting your route, local `Home`/`University`/`Work`/custom places, IndexedDB journey history with UK privacy clear controls, native `color-scheme` dark/light/system theming, and offline active-journey retention.
 
-## Deploy to Vercel
+---
 
-1. Extract this folder and push its contents to a Git repository. Keep `package.json` and `vercel.json` at the project root.
-2. Import the repository into Vercel. Use the **Other** framework preset. The included `vercel.json` serves `web/` and Vercel deploys the Node.js functions in `api/`. The frontend requires no build command.
-3. In the project's **Settings → Environment Variables**, add `TFL_APP_KEY` as a sensitive variable. Select **Production** and **Preview** if you want preview deployments to use the key too.
-4. Deploy or redeploy, then open `/api/status` on the deployed URL. A working connection returns JSON with a `lines` array. In the app, try a real station-to-station search and start a journey.
+## Environment Variables
 
-## TfL data
+Copy `.env.example` to `.env.local` inside `wayline-vercel/`:
 
-Vercel functions proxy TfL stop search, journey planning, line status, stop details, stop disruption reports and directional lookup. Wayline checks boarding and alighting stops against TfL stop identifiers and matches line and direction where TfL provides them. An unavailable feed or unconfirmed stop is shown in the app.
+| Variable | Scope | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `TFL_API_KEY` | Server-only | Recommended | TfL Unified API subscription key from [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/) (500 req/min product). Legacy `TFL_APP_KEY` is also automatically accepted. Falls back to TfL's lower-limit anonymous tier if unset. |
+| `TFL_API_BASE_URL` | Server-only | Optional | Defaults to `https://api.tfl.gov.uk`. |
+| `WAYLINE_RATE_LIMIT_PER_MIN` | Server-only | Optional | Per-IP sliding-window API rate limit per 60 seconds (default: `120`). |
+| `NEXT_PUBLIC_MAP_STYLE_DARK` | Public client | Optional | MapLibre GL dark vector style URL (defaults to OpenFreeMap `dark`, CARTO fallback). |
+| `NEXT_PUBLIC_MAP_STYLE_LIGHT` | Public client | Optional | MapLibre GL light vector style URL (defaults to OpenFreeMap `positron`, CARTO fallback). |
 
-A journey tracks the last starting point or stop you confirmed. Enable **Use live location** to let Wayline request your position while the journey is open. TfL provides directions and route options from the selected starting point. Automatic updates require the page to be open and paused checks resume when you return to the tab.
+> **Security**: `TFL_API_KEY` is read exclusively inside Next.js server route handlers and is never exposed to browser bundles or logs.
 
-For a standalone presentation demo, run `node scripts/export-demo.mjs`, open the resulting `wayline-demo.html`, choose **Bus only**, start the journey and simulate a stop closure.
+---
+
+## Local Setup & Development
+
+Requires **Node.js 20+**.
+
+```bash
+cd wayline-vercel
+cp .env.example .env.local
+# Add TFL_API_KEY=... to .env.local (optional for low-rate local testing)
+
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+### Testing & Verification Commands
+
+```bash
+# Strict TypeScript check
+npm run typecheck
+
+# Deterministic unit, domain, API & React UI test suite (Vitest)
+npm test
+
+# Live integration tests against https://api.tfl.gov.uk
+# PowerShell:
+$env:WAYLINE_LIVE_TFL="1"; npm run test:live
+# Bash:
+WAYLINE_LIVE_TFL=1 npm run test:live
+
+# Production build check
+npm run build
+
+# Mobile Chrome end-to-end test (Playwright)
+npm run test:e2e
+```
+
+---
+
+## Deploying to Vercel
+
+1. Push the repository to GitHub (`https://github.com/MoKibz/wayline.git`).
+2. In Vercel Project Settings:
+   - **Root Directory**: `wayline-vercel` (matches the existing `wayline-wayline-vercel.vercel.app` configuration).
+   - **Framework Preset**: Next.js (also enforced automatically by `wayline-vercel/vercel.json`).
+   - **Environment Variables**: Add `TFL_API_KEY` (or keep existing `TFL_APP_KEY`) for **Production** and **Preview**.
+3. Deploy and verify `/api/status` returns `"ok": true` along with the live `lines` status array.
+
+---
+
+## Architecture & Known Limitations
+
+See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for full layer diagrams, internal API contracts, and caching tiers, and [docs/PRODUCTION_READINESS_REPORT.md](./docs/PRODUCTION_READINESS_REPORT.md) for test audit results and known upstream/platform limitations.

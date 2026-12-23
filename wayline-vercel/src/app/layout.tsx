@@ -1,0 +1,72 @@
+import type { Metadata, Viewport } from 'next';
+import { DM_Sans, Space_Grotesk } from 'next/font/google';
+import './globals.css';
+
+const dmSans = DM_Sans({
+  subsets: ['latin'],
+  variable: '--font-sans',
+  display: 'swap',
+});
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  variable: '--font-display',
+  display: 'swap',
+});
+
+export const metadata: Metadata = {
+  title: 'Wayline | Disruption-Aware London Transport Navigation',
+  description:
+    'Decision-first London public transport navigation with live TfL bus stop closure detection, station disruption recovery, and interactive 3D route visualisation.',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Wayline',
+  },
+  icons: {
+    icon: '/icons/icon.svg',
+    apple: '/icons/icon.svg',
+  },
+};
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  themeColor: [
+    { media: '(prefers-color-scheme: dark)', color: '#0a0b0e' },
+    { media: '(prefers-color-scheme: light)', color: '#f3f4f6' },
+  ],
+};
+
+// Synchronous FOUC prevention script placed right after <meta name="color-scheme">
+// Respects OS preference by default ('light dark') per modern-web-guidance `dark-mode-toggle`
+const colorSchemeInitScript = `
+try {
+  var stored = localStorage.getItem('color-scheme');
+  var meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = (stored === 'dark' || stored === 'light') ? stored : 'light dark';
+} catch (e) {}
+`;
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <html
+      lang="en-GB"
+      className={`${dmSans.variable} ${spaceGrotesk.variable}`}
+      suppressHydrationWarning
+    >
+      <head>
+        <meta name="color-scheme" content="light dark" />
+        <script
+          dangerouslySetInnerHTML={{ __html: colorSchemeInitScript }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}

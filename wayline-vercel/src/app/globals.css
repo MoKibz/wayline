@@ -1,0 +1,319 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   Wayline Web — Solid Opaque Editorial Palette (1:1 Parity with Android)
+   Compliant with Modern Web Guidance `dark-mode-toggle`, `dialog`, & `motion`
+   ========================================================================== */
+
+:root {
+  --wl-bg-light: #f3f4f6;
+  --wl-bg-dark: #0a0b0e;
+
+  --wl-surface-light: #ffffff;
+  --wl-surface-dark: #14171d;
+
+  --wl-surface-subtle-light: #f1f3f6;
+  --wl-surface-subtle-dark: #1e222b;
+
+  --wl-surface-elevated-light: #e7eaf0;
+  --wl-surface-elevated-dark: #1a1e26;
+
+  --wl-border-light: #e0e4ec;
+  --wl-border-dark: #2d3340;
+
+  --wl-text-light: #111318;
+  --wl-text-dark: #f5f7fa;
+
+  --wl-muted-light: #5f6673;
+  --wl-muted-dark: #949cab;
+
+  --wl-muted-track-light: #dce0e8;
+  --wl-muted-track-dark: #2a2f3b;
+
+  --wl-action-bg-light: #111318;
+  --wl-action-bg-dark: #f5f7fa;
+
+  --wl-action-text-light: #ffffff;
+  --wl-action-text-dark: #0a0b0e;
+
+  --wl-clear-surface-light: #dcfce7;
+  --wl-clear-surface-dark: #0e2d1d;
+
+  --wl-warn-surface-light: #fef3c7;
+  --wl-warn-surface-dark: #33220a;
+
+  --wl-closed-surface-light: #fee2e2;
+  --wl-closed-surface-dark: #381418;
+
+  --wl-gps-surface-light: #e0f2fe;
+  --wl-gps-surface-dark: #0d293d;
+
+  --wl-accent-light: #0ea5e9;
+  --wl-accent-dark: #38bdf8;
+
+  /* Active resolved tokens (Light fallback) */
+  --wl-bg: var(--wl-bg-light);
+  --wl-surface: var(--wl-surface-light);
+  --wl-surface-subtle: var(--wl-surface-subtle-light);
+  --wl-surface-elevated: var(--wl-surface-elevated-light);
+  --wl-border: var(--wl-border-light);
+  --wl-text: var(--wl-text-light);
+  --wl-muted: var(--wl-muted-light);
+  --wl-muted-track: var(--wl-muted-track-light);
+  --wl-action-bg: var(--wl-action-bg-light);
+  --wl-action-text: var(--wl-action-text-light);
+  --wl-clear-surface: var(--wl-clear-surface-light);
+  --wl-warn-surface: var(--wl-warn-surface-light);
+  --wl-closed-surface: var(--wl-closed-surface-light);
+  --wl-gps-surface: var(--wl-gps-surface-light);
+  --wl-accent: var(--wl-accent-light);
+
+  @media (prefers-color-scheme: dark) {
+    --wl-bg: var(--wl-bg-dark);
+    --wl-surface: var(--wl-surface-dark);
+    --wl-surface-subtle: var(--wl-surface-subtle-dark);
+    --wl-surface-elevated: var(--wl-surface-elevated-dark);
+    --wl-border: var(--wl-border-dark);
+    --wl-text: var(--wl-text-dark);
+    --wl-muted: var(--wl-muted-dark);
+    --wl-muted-track: var(--wl-muted-track-dark);
+    --wl-action-bg: var(--wl-action-bg-dark);
+    --wl-action-text: var(--wl-action-text-dark);
+    --wl-clear-surface: var(--wl-clear-surface-dark);
+    --wl-warn-surface: var(--wl-warn-surface-dark);
+    --wl-closed-surface: var(--wl-closed-surface-dark);
+    --wl-gps-surface: var(--wl-gps-surface-dark);
+    --wl-accent: var(--wl-accent-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --wl-bg: light-dark(var(--wl-bg-light), var(--wl-bg-dark));
+    --wl-surface: light-dark(var(--wl-surface-light), var(--wl-surface-dark));
+    --wl-surface-subtle: light-dark(var(--wl-surface-subtle-light), var(--wl-surface-subtle-dark));
+    --wl-surface-elevated: light-dark(var(--wl-surface-elevated-light), var(--wl-surface-elevated-dark));
+    --wl-border: light-dark(var(--wl-border-light), var(--wl-border-dark));
+    --wl-text: light-dark(var(--wl-text-light), var(--wl-text-dark));
+    --wl-muted: light-dark(var(--wl-muted-light), var(--wl-muted-dark));
+    --wl-muted-track: light-dark(var(--wl-muted-track-light), var(--wl-muted-track-dark));
+    --wl-action-bg: light-dark(var(--wl-action-bg-light), var(--wl-action-bg-dark));
+    --wl-action-text: light-dark(var(--wl-action-text-light), var(--wl-action-text-dark));
+    --wl-clear-surface: light-dark(var(--wl-clear-surface-light), var(--wl-clear-surface-dark));
+    --wl-warn-surface: light-dark(var(--wl-warn-surface-light), var(--wl-warn-surface-dark));
+    --wl-closed-surface: light-dark(var(--wl-closed-surface-light), var(--wl-closed-surface-dark));
+    --wl-gps-surface: light-dark(var(--wl-gps-surface-light), var(--wl-gps-surface-dark));
+    --wl-accent: light-dark(var(--wl-accent-light), var(--wl-accent-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--wl-accent);
+  scrollbar-color: var(--wl-muted) var(--wl-bg);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --wl-bg: var(--wl-bg-dark);
+  --wl-surface: var(--wl-surface-dark);
+  --wl-surface-subtle: var(--wl-surface-subtle-dark);
+  --wl-surface-elevated: var(--wl-surface-elevated-dark);
+  --wl-border: var(--wl-border-dark);
+  --wl-text: var(--wl-text-dark);
+  --wl-muted: var(--wl-muted-dark);
+  --wl-muted-track: var(--wl-muted-track-dark);
+  --wl-action-bg: var(--wl-action-bg-dark);
+  --wl-action-text: var(--wl-action-text-dark);
+  --wl-clear-surface: var(--wl-clear-surface-dark);
+  --wl-warn-surface: var(--wl-warn-surface-dark);
+  --wl-closed-surface: var(--wl-closed-surface-dark);
+  --wl-gps-surface: var(--wl-gps-surface-dark);
+  --wl-accent: var(--wl-accent-dark);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --wl-bg: var(--wl-bg-light);
+  --wl-surface: var(--wl-surface-light);
+  --wl-surface-subtle: var(--wl-surface-subtle-light);
+  --wl-surface-elevated: var(--wl-surface-elevated-light);
+  --wl-border: var(--wl-border-light);
+  --wl-text: var(--wl-text-light);
+  --wl-muted: var(--wl-muted-light);
+  --wl-muted-track: var(--wl-muted-track-light);
+  --wl-action-bg: var(--wl-action-bg-light);
+  --wl-action-text: var(--wl-action-text-light);
+  --wl-clear-surface: var(--wl-clear-surface-light);
+  --wl-warn-surface: var(--wl-warn-surface-light);
+  --wl-closed-surface: var(--wl-closed-surface-light);
+  --wl-gps-surface: var(--wl-gps-surface-light);
+  --wl-accent: var(--wl-accent-light);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--wl-bg);
+  color: var(--wl-text);
+  font-family: var(--font-sans, "DM Sans", system-ui, -apple-system, sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-display, "Space Grotesk", system-ui, sans-serif);
+}
+
+button,
+summary {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* High-contrast visible keyboard focus ring (WCAG 2.4.7 & 1.4.11) */
+:where(a:any-link, button, input, select, summary):focus-visible {
+  outline: 3px solid var(--wl-accent);
+  outline-offset: 2px;
+}
+
+/* Native Modal <dialog> scroll containment & smooth compositor reveal */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(10, 11, 14, 0.56);
+}
+
+/* Accessible Visually Hidden & Skip Link utility */
+.visually-hidden:where(:not(:focus-within, :active, :focus)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.wl-skip-link:focus {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  border-radius: 0.75rem;
+  background-color: var(--wl-action-bg);
+  color: var(--wl-action-text);
+  font-weight: 700;
+  font-size: 0.875rem;
+  padding: 0.65rem 1rem;
+  text-decoration: none;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+}
+
+/* Clean horizontal scrollbar suppression for 1-word filter strips */
+.wl-no-scrollbar {
+  scrollbar-width: none;
+}
+.wl-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* On-map solid callout badges & live "You" beacon */
+.wl-you-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.wl-you-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 0 8px rgba(56, 189, 248, 0.28), 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.wl-you-pill {
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+  color: #ffffff;
+  border: 1.5px solid #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  white-space: nowrap;
+}
+
+.wl-map-pill {
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.wl-dest-pin-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.wl-dest-pin-pill {
+  padding: 4px 11px;
+  border-radius: 9999px;
+  background: #16a34a;
+  color: #ffffff;
+  border: 1.5px solid #ffffff;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+
+.wl-dest-pin-stem {
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 7px solid #16a34a;
+  margin-top: -1px;
+}
+
+.wl-dest-pin-dot {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 9999px;
+  background: #16a34a;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+/* Reduced-motion opt-in spinner (modern-web-guidance `motion`) */
+.wl-spin {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: wl-rotate 0.9s linear infinite;
+  }
+}
+
+@keyframes wl-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}

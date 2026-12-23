@@ -1,0 +1,6 @@
+# Copy to local.properties (never commit local.properties)
+sdk.dir=C:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
+
+# Optional TfL Unified API subscription key (500 req/min tier from https://api-portal.tfl.gov.uk/)
+# Leave empty to use TfL's anonymous open tier.
+TFL_API_KEY=
