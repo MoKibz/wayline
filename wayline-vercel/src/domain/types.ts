@@ -108,6 +108,25 @@ export interface Station extends Stop {
   childStops?: Stop[];
 }
 
+export interface NearbyStop {
+  id: string;
+  name: string;
+  stopLetter?: string;
+  towards?: string;
+  distanceMetres: number;
+  coordinates: Coordinates;
+  modes: TransportMode[];
+  lines: string[];
+}
+
+export interface StopDepartureBoard {
+  stop: Stop;
+  arrivals: TransportArrival[];
+  disruptions: Disruption[];
+  checkedAt: string;
+  isCached: boolean;
+}
+
 export interface TransportLine {
   id: string;
   name: string;

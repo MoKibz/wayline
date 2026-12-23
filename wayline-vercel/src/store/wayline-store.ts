@@ -142,6 +142,7 @@ export interface WaylineState {
   recordGpsFix: (coords: Coordinates & { accuracy: number }) => void;
   applyRerouteResult: (result: RerouteResult) => void;
   acceptRerouteAndContinue: () => void;
+  revertRerouteToPrevious: () => void;
   endActiveJourney: (completed: boolean) => void;
 
   upsertSavedPlace: (place: {
@@ -645,6 +646,27 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     void persistOfflineSession(updatedSession);
     set({
       activeSession: updatedSession,
+      mutedPreviousJourney: null,
+      screen: 'active',
+    });
+  },
+
+  revertRerouteToPrevious: () => {
+    const { activeSession, mutedPreviousJourney } = get();
+    if (!activeSession || !mutedPreviousJourney) {
+      get().acceptRerouteAndContinue();
+      return;
+    }
+    const updatedSession: JourneySession = {
+      ...activeSession,
+      journey: mutedPreviousJourney,
+      activeRerouteAlert: null,
+    };
+    void persistOfflineSession(updatedSession);
+    set({
+      activeSession: updatedSession,
+      recommendedJourney: mutedPreviousJourney,
+      mutedPreviousJourney: null,
       screen: 'active',
     });
   },

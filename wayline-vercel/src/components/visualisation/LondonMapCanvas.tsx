@@ -5,7 +5,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DEFAULT_LONDON_CENTER, MODE_COLOURS } from '@/domain/constants';
 import { formatDistanceMetres, isValidCoordinates } from '@/domain/geo';
-import type { Coordinates, Journey, JourneySession } from '@/domain/types';
+import type { Coordinates, Journey, JourneySession, NearbyStop } from '@/domain/types';
 
 // OpenFreeMap OpenMapTiles vector styles (identical 3D extruded building source to Wayline Android)
 const STYLE_DARK =
@@ -37,6 +37,7 @@ export interface LondonMapCanvasProps {
   journey: Journey | null;
   activeSession: JourneySession | null;
   mutedPreviousJourney: Journey | null;
+  nearbyStops?: NearbyStop[];
   liveGps: Coordinates | null;
   liveHeadingDeg?: number | null;
   followUser: boolean;
@@ -50,12 +51,14 @@ export interface LondonMapCanvasProps {
   topPaddingPx: number;
   bottomPaddingPx: number;
   onUserDrag: () => void;
+  onSelectStop?: (stopId: string, stopName?: string) => void;
 }
 
 export default function LondonMapCanvas({
   journey,
   activeSession,
   mutedPreviousJourney,
+  nearbyStops = [],
   liveGps,
   liveHeadingDeg = null,
   followUser,
@@ -69,6 +72,7 @@ export default function LondonMapCanvas({
   topPaddingPx,
   bottomPaddingPx,
   onUserDrag,
+  onSelectStop,
 }: LondonMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -80,6 +84,7 @@ export default function LondonMapCanvas({
   const is3DRef = useRef(is3D);
   const reducedMotionRef = useRef(reducedMotion);
   const onUserDragRef = useRef(onUserDrag);
+  const onSelectStopRef = useRef(onSelectStop);
 
   const [styleReady, setStyleReady] = useState(false);
   const [tileWarning, setTileWarning] = useState(false);
@@ -87,6 +92,7 @@ export default function LondonMapCanvas({
   is3DRef.current = is3D;
   reducedMotionRef.current = reducedMotion;
   onUserDragRef.current = onUserDrag;
+  onSelectStopRef.current = onSelectStop;
   liveHeadingRef.current = liveHeadingDeg;
 
   // 1. Initialize MapLibre GL JS with real 3D extruded London buildings + fast zoomed-out loading
@@ -156,6 +162,7 @@ export default function LondonMapCanvas({
 
       const emptyFc: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
       const sources = [
+        'wayline-nearby-stops',
         'wayline-muted',
         'wayline-travelled',
         'wayline-walk',
@@ -287,6 +294,23 @@ export default function LondonMapCanvas({
         });
       }
 
+      // Interactive nearby London stations & bus stops (tap for live departure board)
+      if (!map.getLayer('wayline-nearby-stops-layer')) {
+        map.addLayer({
+          id: 'wayline-nearby-stops-layer',
+          type: 'circle',
+          source: 'wayline-nearby-stops',
+          minzoom: 13.3,
+          paint: {
+            'circle-radius': ['get', 'radius'],
+            'circle-color': ['get', 'fill'],
+            'circle-stroke-color': '#ffffff',
+            'circle-stroke-width': 2.2,
+            'circle-opacity': 0.94,
+          },
+        });
+      }
+
       // Stop / interchange / closed-stop dots
       if (!map.getLayer('wayline-stops-layer')) {
         map.addLayer({
@@ -323,6 +347,28 @@ export default function LondonMapCanvas({
 
     map.on('style.load', installWaylineLayers);
     map.on('dragstart', () => onUserDragRef.current());
+
+    // Tap any nearby or route stop dot on the map to open its live departure board
+    const handleStopClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const feat = e.features?.[0];
+      const stopId = feat?.properties?.stopId as string | undefined;
+      const stopName = feat?.properties?.stopName as string | undefined;
+      if (stopId && onSelectStopRef.current) {
+        onSelectStopRef.current(stopId, stopName);
+      }
+    };
+    const setPointer = () => {
+      map.getCanvas().style.cursor = 'pointer';
+    };
+    const clearPointer = () => {
+      map.getCanvas().style.cursor = '';
+    };
+    map.on('click', 'wayline-stops-layer', handleStopClick);
+    map.on('click', 'wayline-nearby-stops-layer', handleStopClick);
+    map.on('mouseenter', 'wayline-stops-layer', setPointer);
+    map.on('mouseleave', 'wayline-stops-layer', clearPointer);
+    map.on('mouseenter', 'wayline-nearby-stops-layer', setPointer);
+    map.on('mouseleave', 'wayline-nearby-stops-layer', clearPointer);
 
     // Zoom-adaptive pitch ease when user pinches/scrolls out vs in
     map.on('zoomend', () => {
@@ -542,6 +588,8 @@ export default function LondonMapCanvas({
                 radius: isClosed ? 7.5 : 5.5,
                 fill: isClosed ? '#dc2626' : '#ffffff',
                 stroke: isClosed ? '#ffffff' : '#111318',
+                stopId: leg.boardingStopId || leg.boardingStop?.id || '',
+                stopName: leg.startLocation.name,
               },
               geometry: { type: 'Point', coordinates: startPt },
             });
@@ -558,7 +606,13 @@ export default function LondonMapCanvas({
               });
               stopFeatures.push({
                 type: 'Feature',
-                properties: { radius: 6.8, fill: '#16a34a', stroke: '#ffffff' },
+                properties: {
+                  radius: 6.8,
+                  fill: '#16a34a',
+                  stroke: '#ffffff',
+                  stopId: leg.boardingStopStatus?.replacementStop?.stopId || '',
+                  stopName: leg.boardingStopStatus?.replacementStop?.name || '',
+                },
                 geometry: { type: 'Point', coordinates: [repCoords.lon, repCoords.lat] },
               });
             }
@@ -604,6 +658,24 @@ export default function LondonMapCanvas({
     setData('wayline-transit', transitFeatures);
     setData('wayline-stops', stopFeatures);
 
+    // Interactive nearby London stations & bus stops
+    const nearbyFeatures: GeoJSON.Feature[] = nearbyStops
+      .filter((s) => isValidCoordinates(s.coordinates))
+      .map((s) => {
+        const isRail = s.modes.some((m) => m !== 'public-bus');
+        return {
+          type: 'Feature',
+          properties: {
+            stopId: s.id,
+            stopName: s.name,
+            radius: isRail ? 6.4 : 5.2,
+            fill: isRail ? '#0ea5e9' : '#e1251b',
+          },
+          geometry: { type: 'Point', coordinates: [s.coordinates.lon, s.coordinates.lat] },
+        };
+      });
+    setData('wayline-nearby-stops', nearbyFeatures);
+
     // Live "You" directional beacon (dot + compass cone + non-overlapping "You" pill cleanly below!)
     if (liveGps && isValidCoordinates(liveGps)) {
       if (!youMarkerRef.current) {
@@ -647,7 +719,7 @@ export default function LondonMapCanvas({
       youMarkerRef.current = null;
       youConeRef.current = null;
     }
-  }, [journey, activeSession, mutedPreviousJourney, liveGps, styleReady, isDark]);
+  }, [journey, activeSession, mutedPreviousJourney, nearbyStops, liveGps, styleReady, isDark]);
 
   // 4b. Keep compass heading cone smoothly aligned with device heading & map rotation
   useEffect(() => {

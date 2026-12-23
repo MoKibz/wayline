@@ -82,6 +82,7 @@ import org.maplibre.geojson.Point
 import uk.wayline.app.domain.ActiveTripState
 import uk.wayline.app.domain.GeoPoint
 import uk.wayline.app.domain.JourneyModel
+import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.StopHealth
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
@@ -96,6 +97,7 @@ fun LondonMapCanvas(
   journey: JourneyModel?,
   activeTrip: ActiveTripState?,
   mutedPreviousPath: List<GeoPoint>,
+  nearbyStops: List<NearbyStopModel> = emptyList(),
   liveGps: GeoPoint?,
   liveHeadingDeg: Float? = null,
   followUser: Boolean,
@@ -109,6 +111,7 @@ fun LondonMapCanvas(
   topPaddingPx: Int,
   bottomPaddingPx: Int,
   onUserGesture: () -> Unit,
+  onSelectStop: (String, String?) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -132,6 +135,7 @@ fun LondonMapCanvas(
   val currentIs3D by rememberUpdatedState(is3D)
   val currentReducedMotion by rememberUpdatedState(reducedMotion)
   val currentOnGesture by rememberUpdatedState(onUserGesture)
+  val currentOnSelectStop by rememberUpdatedState(onSelectStop)
   // Bounded slot-keyed cache (max ~7 textures) preventing GPU bitmap leaks across long journeys
   val slotSignatureCache = remember { mutableMapOf<String, String>() }
 
@@ -216,6 +220,7 @@ fun LondonMapCanvas(
     journey,
     activeTrip,
     mutedPreviousPath,
+    nearbyStops,
     liveGps,
     isDark
   ) {
@@ -228,6 +233,7 @@ fun LondonMapCanvas(
       journey = journey,
       activeTrip = activeTrip,
       mutedPreviousPath = mutedPreviousPath,
+      nearbyStops = nearbyStops,
       liveGps = liveGps,
       liveHeadingDeg = liveHeadingDeg,
       isDark = isDark,
@@ -408,6 +414,23 @@ fun LondonMapCanvas(
               }
             }
 
+            map.addOnMapClickListener { latLng ->
+              val screenPt = map.projection.toScreenLocation(latLng)
+              val hit = map.queryRenderedFeatures(
+                screenPt,
+                "wayline-stops-layer",
+                "wayline-nearby-stops-layer"
+              ).firstOrNull()
+              val stopId = hit?.getStringProperty("stopId")?.takeIf { it.isNotBlank() }
+              val stopName = hit?.getStringProperty("stopName")
+              if (stopId != null) {
+                currentOnSelectStop(stopId, stopName)
+                true
+              } else {
+                false
+              }
+            }
+
             mapInstance = map
           }
         }
@@ -578,6 +601,7 @@ private fun setupWaylineLayers(
 
   // 2. GeoJSON Sources
   listOf(
+    "wayline-nearby-stops-src",
     "wayline-muted-src",
     "wayline-travelled-src",
     "wayline-walk-src",
@@ -696,6 +720,20 @@ private fun setupWaylineLayers(
     )
   )
 
+  // Interactive nearby London stations & bus stops (tap to inspect live departures)
+  style.addLayer(
+    CircleLayer("wayline-nearby-stops-layer", "wayline-nearby-stops-src").apply {
+      minZoom = 13.3f
+      setProperties(
+        circleRadius(get("radius")),
+        circleColor(get("fill")),
+        circleStrokeColor("#FFFFFF"),
+        circleStrokeWidth(2.2f),
+        circleOpacity(0.94f)
+      )
+    }
+  )
+
   // Station / Stop / Closed-stop nodes
   style.addLayer(
     CircleLayer("wayline-stops-layer", "wayline-stops-src").withProperties(
@@ -775,6 +813,7 @@ private fun updateRouteAndCallouts(
   journey: JourneyModel?,
   activeTrip: ActiveTripState?,
   mutedPreviousPath: List<GeoPoint>,
+  nearbyStops: List<NearbyStopModel>,
   liveGps: GeoPoint?,
   liveHeadingDeg: Float?,
   isDark: Boolean,
@@ -911,6 +950,8 @@ private fun updateRouteAndCallouts(
             addNumberProperty("radius", if (closed) 7.5f else 5.5f)
             addStringProperty("fill", if (closed) "#DC2626" else "#FFFFFF")
             addStringProperty("stroke", if (closed) "#FFFFFF" else "#111215")
+            leg.fromStopId?.let { addStringProperty("stopId", it) }
+            addStringProperty("stopName", leg.fromName)
           }
 
           leg.replacementStop?.point?.let { repPt ->
@@ -923,6 +964,8 @@ private fun updateRouteAndCallouts(
               addNumberProperty("radius", 6.8f)
               addStringProperty("fill", "#16A34A")
               addStringProperty("stroke", "#FFFFFF")
+              addStringProperty("stopId", leg.replacementStop.stopId)
+              addStringProperty("stopName", leg.replacementStop.name)
             }
           }
         }
@@ -975,6 +1018,18 @@ private fun updateRouteAndCallouts(
     ?.setGeoJson(FeatureCollection.fromFeatures(activeWalkFeatures))
   style.getSourceAs<GeoJsonSource>("wayline-transit-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(transitFeatures))
+  val nearbyFeatures = nearbyStops.map { s ->
+    val isRail = s.modes.any { it != TransportMode.BUS }
+    Feature.fromGeometry(Point.fromLngLat(s.point.lon, s.point.lat)).apply {
+      addStringProperty("stopId", s.id)
+      addStringProperty("stopName", s.name)
+      addNumberProperty("radius", if (isRail) 6.4f else 5.2f)
+      addStringProperty("fill", if (isRail) "#0EA5E9" else "#E1251B")
+    }
+  }
+
+  style.getSourceAs<GeoJsonSource>("wayline-nearby-stops-src")
+    ?.setGeoJson(FeatureCollection.fromFeatures(nearbyFeatures))
   style.getSourceAs<GeoJsonSource>("wayline-stops-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(stopFeatures))
   style.getSourceAs<GeoJsonSource>("wayline-gps-src")

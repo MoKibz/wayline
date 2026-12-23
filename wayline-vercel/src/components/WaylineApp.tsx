@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Crosshair,
   Download,
   Footprints,
@@ -21,6 +22,7 @@ import {
   HelpCircle,
   Home,
   Loader2,
+  MapPin,
   Minus,
   Navigation,
   Pencil,
@@ -33,11 +35,13 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { DEFAULT_LONDON_CENTER } from '@/domain/constants';
 import { formatDistanceMetres } from '@/domain/geo';
 import { resolveReplanOrigin } from '@/domain/rerouting';
 import type {
   Journey,
   Location,
+  NearbyStop,
   PreferenceProfile,
   SavedPlaceCategory,
   TransportMode,
@@ -69,8 +73,48 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-type OverlayModal = 'none' | 'alternatives' | 'status' | 'settings';
+type OverlayModal = 'none' | 'alternatives' | 'status' | 'settings' | 'nearby' | 'stop-board';
 type StatusTab = 'all' | 'disrupted' | 'tube' | 'rail' | 'bus';
+
+function getLondonDateTimeStrings(offsetMinutes = 0): { date: string; time: string } {
+  const target = new Date(Date.now() + offsetMinutes * 60_000);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/London',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(target);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${get('hour')}:${get('minute')}`,
+  };
+}
+
+function getTomorrowLondonDate(): string {
+  return getLondonDateTimeStrings(24 * 60).date;
+}
+
+function formatScheduleChipLabel(prefs: {
+  departureMode: 'now' | 'depart-at' | 'arrive-by';
+  date?: string;
+  time?: string;
+}): string {
+  if (prefs.departureMode === 'now' || !prefs.time) return 'Leave now';
+  const today = getLondonDateTimeStrings(0).date;
+  const tomorrow = getTomorrowLondonDate();
+  const dayPrefix =
+    !prefs.date || prefs.date === today
+      ? ''
+      : prefs.date === tomorrow
+        ? 'Tom '
+        : `${prefs.date.slice(5)} `;
+  const verb = prefs.departureMode === 'arrive-by' ? 'Arrive' : 'Depart';
+  return `${verb} ${dayPrefix}${prefs.time}`;
+}
 
 const PROFILE_FILTERS: Array<{ id: PreferenceProfile; label: string }> = [
   { id: 'fastest', label: 'Fastest' },
@@ -136,6 +180,7 @@ function WaylineWorkspace() {
   const setOrigin = useWaylineStore((s) => s.setOrigin);
   const setDestination = useWaylineStore((s) => s.setDestination);
   const swapEndpoints = useWaylineStore((s) => s.swapEndpoints);
+  const updatePreferences = useWaylineStore((s) => s.updatePreferences);
   const setProfile = useWaylineStore((s) => s.setProfile);
   const setPlanningState = useWaylineStore((s) => s.setPlanningState);
   const setDisambiguation = useWaylineStore((s) => s.setDisambiguation);
@@ -145,6 +190,7 @@ function WaylineWorkspace() {
   const confirmJourneyAction = useWaylineStore((s) => s.confirmJourneyAction);
   const applyRerouteResult = useWaylineStore((s) => s.applyRerouteResult);
   const acceptRerouteAndContinue = useWaylineStore((s) => s.acceptRerouteAndContinue);
+  const revertRerouteToPrevious = useWaylineStore((s) => s.revertRerouteToPrevious);
   const endActiveJourney = useWaylineStore((s) => s.endActiveJourney);
   const upsertSavedPlace = useWaylineStore((s) => s.upsertSavedPlace);
   const removeSavedPlace = useWaylineStore((s) => s.removeSavedPlace);
@@ -166,6 +212,10 @@ function WaylineWorkspace() {
   const [overlay, setOverlay] = useState<OverlayModal>('none');
   const [statusTab, setStatusTab] = useState<StatusTab>('all');
   const [expandedStatusId, setExpandedStatusId] = useState<string | null>(null);
+  const [showSchedulePicker, setShowSchedulePicker] = useState(false);
+  const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [selectedStopFallbackName, setSelectedStopFallbackName] = useState<string>('');
+  const [stopBoardLineFilter, setStopBoardLineFilter] = useState<string>('all');
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [pendingSaveCategory, setPendingSaveCategory] = useState<SavedPlaceCategory | null>(null);
   const [editingOrigin, setEditingOrigin] = useState(false);
@@ -287,6 +337,34 @@ function WaylineWorkspace() {
     refetchInterval: 75_000,
     staleTime: 40_000,
   });
+
+  // Nearby London stops around live GPS (or central London when browsing) for map dots & departure boards
+  const nearbyAnchor = liveGps && !gpsOutsideLondon ? liveGps : DEFAULT_LONDON_CENTER;
+  const nearbyKeyLat = nearbyAnchor.lat.toFixed(3);
+  const nearbyKeyLon = nearbyAnchor.lon.toFixed(3);
+  const nearbyStopsQuery = useQuery({
+    queryKey: ['wayline-nearby-stops', nearbyKeyLat, nearbyKeyLon],
+    queryFn: ({ signal }) =>
+      waylineApi.getNearbyStops(Number(nearbyKeyLat), Number(nearbyKeyLon), 450, signal),
+    enabled: !isOffline,
+    staleTime: 60_000,
+  });
+
+  // Live 15s Stop Departure Board when user taps any map stop or nearby stop
+  const stopBoardQuery = useQuery({
+    queryKey: ['wayline-stop-board', selectedStopId],
+    queryFn: ({ signal }) => waylineApi.getStopBoard(selectedStopId!, signal),
+    enabled: Boolean(selectedStopId && overlay === 'stop-board' && !isOffline),
+    refetchInterval: 15_000,
+    staleTime: 10_000,
+  });
+
+  const openStopBoard = useCallback((stopId: string, fallbackName?: string) => {
+    setSelectedStopId(stopId);
+    setSelectedStopFallbackName(fallbackName || '');
+    setStopBoardLineFilter('all');
+    setOverlay('stop-board');
+  }, []);
 
   // Live Arrivals query for active boarding stop (refreshes every 15s when online)
   const activeLeg = activeSession?.isActive
@@ -739,6 +817,7 @@ function WaylineWorkspace() {
           journey={displayedJourney}
           activeSession={activeSession}
           mutedPreviousJourney={mutedPreviousJourney}
+          nearbyStops={nearbyStopsQuery.data?.stops ?? []}
           liveGps={liveGps}
           liveHeadingDeg={liveHeadingDeg}
           followUser={followUser}
@@ -752,6 +831,7 @@ function WaylineWorkspace() {
           topPaddingPx={topHudHeight + 18}
           bottomPaddingPx={bottomDockHeight + 22}
           onUserDrag={() => setFollowUser(false)}
+          onSelectStop={openStopBoard}
         />
       </div>
 
@@ -996,6 +1076,14 @@ function WaylineWorkspace() {
               <div className="wl-no-scrollbar flex items-center gap-2 overflow-x-auto">
                 <button
                   type="button"
+                  onClick={() => setOverlay('nearby')}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--wl-gps-surface)] px-3 text-xs font-bold text-[#0ea5e9] hover:opacity-90"
+                >
+                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                  Nearby
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleTapQuickSlot('home')}
                   className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--wl-surface-subtle)] px-3 text-xs font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
                 >
@@ -1144,8 +1232,8 @@ function WaylineWorkspace() {
                     }}
                     placeholder={
                       pendingSaveCategory
-                        ? 'Station, stop or postcode'
-                        : 'Where to? (station, stop, postcode)'
+                        ? 'Station, venue, or postcode'
+                        : 'Where to? (station, venue, postcode)'
                     }
                     className="w-full bg-transparent text-sm font-medium text-[var(--wl-text)] placeholder:text-[var(--wl-muted)] focus:outline-none"
                   />
@@ -1233,31 +1321,156 @@ function WaylineWorkspace() {
               )}
 
               {!pendingSaveCategory && (
-                <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-                  {PROFILE_FILTERS.map((f) => {
-                    const selected = preferences.profile === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => {
-                          setProfile(f.id);
-                          if ((origin || liveGps) && destination && suggestions.length === 0) {
-                            void executePlan(undefined, undefined, f.id);
-                          }
-                        }}
-                        className="h-9 shrink-0 rounded-[10px] px-3 text-xs font-bold transition-colors"
-                        style={{
-                          backgroundColor: selected
-                            ? 'var(--wl-action-bg)'
+                <div className="flex flex-col gap-2">
+                  <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!showSchedulePicker && preferences.departureMode === 'now') {
+                          const def = getLondonDateTimeStrings(15);
+                          updatePreferences({ date: preferences.date || def.date, time: preferences.time || def.time });
+                        }
+                        setShowSchedulePicker((v) => !v);
+                      }}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-bold transition-colors"
+                      style={{
+                        backgroundColor:
+                          preferences.departureMode !== 'now'
+                            ? 'var(--wl-gps-surface)'
                             : 'var(--wl-surface-subtle)',
-                          color: selected ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                        }}
-                      >
-                        {f.label}
-                      </button>
-                    );
-                  })}
+                        borderColor:
+                          preferences.departureMode !== 'now' || showSchedulePicker
+                            ? '#0ea5e9'
+                            : 'transparent',
+                        color:
+                          preferences.departureMode !== 'now' ? '#0ea5e9' : 'var(--wl-text)',
+                      }}
+                    >
+                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{formatScheduleChipLabel(preferences)}</span>
+                    </button>
+
+                    {PROFILE_FILTERS.map((f) => {
+                      const selected = preferences.profile === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            setProfile(f.id);
+                            if ((origin || liveGps) && destination && suggestions.length === 0) {
+                              void executePlan(undefined, undefined, f.id);
+                            }
+                          }}
+                          className="h-9 shrink-0 rounded-[10px] px-3 text-xs font-bold transition-colors"
+                          style={{
+                            backgroundColor: selected
+                              ? 'var(--wl-action-bg)'
+                              : 'var(--wl-surface-subtle)',
+                            color: selected ? 'var(--wl-action-text)' : 'var(--wl-muted)',
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Compact Depart at / Arrive by Schedule Picker (native OS date/time inputs) */}
+                  {showSchedulePicker && (
+                    <div className="flex flex-col gap-2 rounded-2xl border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] p-2.5">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ['now', 'Leave now'],
+                            ['depart-at', 'Depart at'],
+                            ['arrive-by', 'Arrive by'],
+                          ] as const
+                        ).map(([mode, label]) => {
+                          const active = preferences.departureMode === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => {
+                                if (mode === 'now') {
+                                  updatePreferences({ departureMode: 'now' });
+                                  setShowSchedulePicker(false);
+                                } else {
+                                  const def = getLondonDateTimeStrings(15);
+                                  updatePreferences({
+                                    departureMode: mode,
+                                    date: preferences.date || def.date,
+                                    time: preferences.time || def.time,
+                                  });
+                                }
+                              }}
+                              className="h-8 rounded-xl text-[11px] font-bold transition-colors"
+                              style={{
+                                backgroundColor: active
+                                  ? 'var(--wl-action-bg)'
+                                  : 'var(--wl-surface)',
+                                color: active ? 'var(--wl-action-text)' : 'var(--wl-muted)',
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {preferences.departureMode !== 'now' && (
+                        <>
+                          <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+                            {(
+                              [
+                                { label: '+15m', apply: () => getLondonDateTimeStrings(15) },
+                                { label: '+30m', apply: () => getLondonDateTimeStrings(30) },
+                                { label: '+1h', apply: () => getLondonDateTimeStrings(60) },
+                                {
+                                  label: 'Tom 08:30',
+                                  apply: () => ({ date: getTomorrowLondonDate(), time: '08:30' }),
+                                },
+                              ] as const
+                            ).map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  const next = preset.apply();
+                                  updatePreferences({ date: next.date, time: next.time });
+                                }}
+                                className="h-7 shrink-0 rounded-lg bg-[var(--wl-surface)] px-2.5 text-[11px] font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-[var(--wl-muted)]">
+                              <span>Date (London)</span>
+                              <input
+                                type="date"
+                                value={preferences.date || getLondonDateTimeStrings(0).date}
+                                onChange={(e) => updatePreferences({ date: e.target.value })}
+                                className="h-9 rounded-xl border border-[var(--wl-border)] bg-[var(--wl-surface)] px-2.5 text-xs font-semibold text-[var(--wl-text)]"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-[var(--wl-muted)]">
+                              <span>Time</span>
+                              <input
+                                type="time"
+                                value={preferences.time || getLondonDateTimeStrings(15).time}
+                                onChange={(e) => updatePreferences({ time: e.target.value })}
+                                className="h-9 rounded-xl border border-[var(--wl-border)] bg-[var(--wl-surface)] px-2.5 text-xs font-semibold text-[var(--wl-text)]"
+                              />
+                            </label>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1378,6 +1591,19 @@ function WaylineWorkspace() {
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  {preferences.departureMode !== 'now' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSchedulePicker(true);
+                        openSearchSurface(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--wl-gps-surface)] px-2 py-1 text-[11px] font-bold text-[#0ea5e9]"
+                    >
+                      <Clock className="h-3 w-3" aria-hidden="true" />
+                      {formatScheduleChipLabel(preferences)}
+                    </button>
+                  )}
                   <FareBadge fare={recommendedJourney.fare} compact />
                   <span className="rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--wl-text)]">
                     {recommendedJourney.primaryReason.length > 20
@@ -1505,77 +1731,125 @@ function WaylineWorkspace() {
                 <span className="h-1 w-10 rounded-full bg-[var(--wl-border)]" />
               </button>
 
-              {/* Actionable Reroute / Failure Recovery Panel */}
-              {(activeSession.activeRerouteAlert || manualRerouteError) && (
-                <div
-                  className="flex flex-col gap-1.5 rounded-xl border px-3 py-2.5"
-                  style={{
-                    backgroundColor:
-                      manualRerouteError || activeSession.activeRerouteAlert?.recoveryFailed
+              {/* Actionable 1-Tap Disruption Swap Diff / Failure Recovery Panel */}
+              {(activeSession.activeRerouteAlert || manualRerouteError) && (() => {
+                const alert = activeSession.activeRerouteAlert;
+                const isFailure = Boolean(manualRerouteError || alert?.recoveryFailed);
+                const replacement = alert?.replacementJourney;
+                const deltaMins = alert?.durationDeltaMinutes;
+                const deltaStr =
+                  typeof deltaMins === 'number'
+                    ? deltaMins === 0
+                      ? 'Same ETA'
+                      : `${deltaMins > 0 ? '+' : ''}${deltaMins}m`
+                    : null;
+                const wasBlocking = Boolean(alert?.previousJourney?.isBlocked);
+
+                return (
+                  <div
+                    className="flex flex-col gap-2 rounded-2xl border px-3 py-2.5"
+                    style={{
+                      backgroundColor: isFailure
                         ? 'var(--wl-warn-surface)'
                         : 'var(--wl-clear-surface)',
-                    borderColor:
-                      manualRerouteError || activeSession.activeRerouteAlert?.recoveryFailed
-                        ? '#d97706'
-                        : '#16a34a',
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="flex items-center gap-1.5 text-xs font-bold"
-                      style={{
-                        color:
-                          manualRerouteError || activeSession.activeRerouteAlert?.recoveryFailed
-                            ? '#d97706'
-                            : '#16a34a',
-                      }}
-                    >
-                      {manualRerouteError || activeSession.activeRerouteAlert?.recoveryFailed ? (
-                        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      )}
-                      {manualRerouteError
-                        ? 'Route check unavailable'
-                        : activeSession.activeRerouteAlert?.headline}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setManualRerouteError(null);
-                        acceptRerouteAndContinue();
-                      }}
-                      aria-label="Dismiss route notice"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--wl-muted)] hover:text-[var(--wl-text)]"
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                  <p className="text-xs text-[var(--wl-text)]">
-                    {manualRerouteError || activeSession.activeRerouteAlert?.explanation}
-                  </p>
-                  {(manualRerouteError || activeSession.activeRerouteAlert?.recoveryFailed) && (
-                    <div className="flex gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleManualReplan()}
-                        className="rounded-lg bg-[var(--wl-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--wl-text)]"
+                      borderColor: isFailure ? '#d97706' : '#16a34a',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="flex min-w-0 items-center gap-1.5 text-xs font-bold"
+                        style={{ color: isFailure ? '#d97706' : '#16a34a' }}
                       >
-                        Retry
-                      </button>
-                      {alternativeJourneys.length > 0 && (
+                        {isFailure ? (
+                          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="truncate">
+                          {manualRerouteError ? 'Route check unavailable' : alert?.headline}
+                        </span>
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {deltaStr && (
+                          <span className="rounded-md bg-[var(--wl-surface)] px-2 py-0.5 text-[11px] font-bold text-[var(--wl-text)]">
+                            {deltaStr}
+                          </span>
+                        )}
+                        {replacement?.fare && <FareBadge fare={replacement.fare} compact />}
                         <button
                           type="button"
-                          onClick={() => setOverlay('alternatives')}
-                          className="rounded-lg bg-[var(--wl-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--wl-text)]"
+                          onClick={() => {
+                            setManualRerouteError(null);
+                            acceptRerouteAndContinue();
+                          }}
+                          aria-label="Dismiss route notice"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--wl-muted)] hover:text-[var(--wl-text)]"
                         >
-                          Alternatives
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[var(--wl-text)]">
+                      {manualRerouteError || alert?.explanation}
+                    </p>
+
+                    {!isFailure && replacement && (
+                      <div className="rounded-xl bg-[var(--wl-surface)] p-2">
+                        <ProportionalJourneyBar journey={replacement} />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {isFailure ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleManualReplan()}
+                            className="rounded-xl bg-[var(--wl-surface)] px-3 py-1.5 text-[11px] font-bold text-[var(--wl-text)]"
+                          >
+                            Retry
+                          </button>
+                          {alternativeJourneys.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setOverlay('alternatives')}
+                              className="rounded-xl bg-[var(--wl-surface)] px-3 py-1.5 text-[11px] font-bold text-[var(--wl-text)]"
+                            >
+                              Alternatives
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManualRerouteError(null);
+                              acceptRerouteAndContinue();
+                            }}
+                            className="rounded-xl bg-[#16a34a] px-3 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            Use new route
+                          </button>
+                          {mutedPreviousJourney && !wasBlocking && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualRerouteError(null);
+                                revertRerouteToPrevious();
+                              }}
+                              className="rounded-xl bg-[var(--wl-surface)] px-3 py-1.5 text-[11px] font-bold text-[var(--wl-text)]"
+                            >
+                              Keep previous
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {/* Primary Next Action Row */}
               {(() => {
@@ -2374,6 +2648,288 @@ function WaylineWorkspace() {
             End trip
           </button>
         </div>
+      </NativeModalDialog>
+
+      {/* OVERLAY 5: NEARBY LONDON STOPS LIST */}
+      <NativeModalDialog
+        open={overlay === 'nearby'}
+        onClose={() => setOverlay('none')}
+        title="Nearby stops"
+        subtitle={
+          liveGps && !gpsOutsideLondon
+            ? 'Sorted by walking distance from your live GPS'
+            : 'Central London stops · enable GPS for stops near you'
+        }
+        headerAction={
+          <button
+            type="button"
+            onClick={() => void nearbyStopsQuery.refetch()}
+            aria-label="Refresh nearby stops"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] text-[var(--wl-text)]"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${nearbyStopsQuery.isFetching ? 'wl-spin' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        }
+      >
+        <div className="flex flex-col gap-2">
+          {nearbyStopsQuery.isLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="wl-spin h-5 w-5 text-[var(--wl-muted)]" aria-hidden="true" />
+            </div>
+          ) : (nearbyStopsQuery.data?.stops ?? []).length === 0 ? (
+            <p className="py-6 text-center text-sm text-[var(--wl-muted)]">
+              No London stops found within 450m.
+            </p>
+          ) : (
+            (nearbyStopsQuery.data?.stops ?? []).map((s: NearbyStop) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => openStopBoard(s.id, s.name)}
+                className="flex w-full items-center justify-between gap-2.5 rounded-2xl bg-[var(--wl-surface-subtle)] px-3.5 py-3 text-left transition-colors hover:bg-[var(--wl-surface-elevated)]"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {s.stopLetter ? (
+                    <LondonStopDisc letter={s.stopLetter} />
+                  ) : (
+                    <ModeColorDots modes={s.modes} />
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-[var(--wl-text)]">
+                      {s.name}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--wl-muted)]">
+                      {s.towards ? `→ ${s.towards}` : s.lines.slice(0, 5).join(' · ') || 'Tap for live board'}
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 text-xs font-bold tabular-nums text-[var(--wl-muted)]">
+                  {formatDistanceMetres(s.distanceMetres)}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </NativeModalDialog>
+
+      {/* OVERLAY 6: LIVE TAP-A-STOP DEPARTURE BOARD */}
+      <NativeModalDialog
+        open={overlay === 'stop-board'}
+        onClose={() => setOverlay('none')}
+        title={stopBoardQuery.data?.stop.name || selectedStopFallbackName || 'Live departures'}
+        subtitle={
+          isOffline
+            ? 'Offline · reconnect for live countdowns'
+            : stopBoardQuery.data?.checkedAt
+              ? `Live TfL board · updated ${formatClockNow(stopBoardQuery.data.checkedAt)}`
+              : 'Checking live departures…'
+        }
+        headerAction={
+          <button
+            type="button"
+            onClick={() => void stopBoardQuery.refetch()}
+            aria-label="Refresh departure board"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] text-[var(--wl-text)]"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${stopBoardQuery.isFetching ? 'wl-spin' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        }
+      >
+        {(() => {
+          const board = stopBoardQuery.data;
+          if (stopBoardQuery.isLoading && !board) {
+            return (
+              <div className="flex items-center justify-center py-8">
+                <Loader2 className="wl-spin h-5 w-5 text-[var(--wl-muted)]" aria-hidden="true" />
+              </div>
+            );
+          }
+          if (!board) {
+            return (
+              <p className="py-6 text-center text-sm text-[var(--wl-muted)]">
+                Could not load live departures for this stop right now.
+              </p>
+            );
+          }
+
+          const statusCat = board.stop.status?.category;
+          const isClosed = statusCat === 'reported_closure';
+          const isWarn = statusCat === 'reported_diversion' || statusCat === 'restricted_service';
+          const isUnknown = !statusCat || statusCat === 'status_unavailable';
+          const lineNames = [
+            ...new Set(board.arrivals.map((a) => a.lineName).filter(Boolean)),
+          ].slice(0, 8);
+          const visibleArrivals =
+            stopBoardLineFilter === 'all'
+              ? board.arrivals
+              : board.arrivals.filter((a) => a.lineName === stopBoardLineFilter);
+
+          return (
+            <div className="flex flex-col gap-3">
+              {/* Stop meta + 5-state health status */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {board.stop.stopLetter && (
+                    <LondonStopDisc letter={board.stop.stopLetter} isClosed={isClosed} size="md" />
+                  )}
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold"
+                    style={{
+                      backgroundColor: isClosed
+                        ? 'var(--wl-closed-surface)'
+                        : isWarn
+                          ? 'var(--wl-warn-surface)'
+                          : isUnknown
+                            ? 'var(--wl-surface-subtle)'
+                            : 'var(--wl-clear-surface)',
+                      color: isClosed
+                        ? '#dc2626'
+                        : isWarn
+                          ? '#d97706'
+                          : isUnknown
+                            ? 'var(--wl-muted)'
+                            : '#16a34a',
+                    }}
+                  >
+                    {isClosed ? (
+                      <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : isWarn ? (
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : isUnknown ? (
+                      <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {board.stop.status?.label || 'Status unverified'}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetLoc: Location = {
+                      id: board.stop.id,
+                      name: board.stop.name,
+                      type: board.stop.modes.includes('public-bus') && board.stop.modes.length === 1 ? 'bus_stop' : 'station',
+                      coordinates: board.stop.coordinates,
+                      modes: board.stop.modes,
+                      stopLetter: board.stop.stopLetter,
+                      icsId: board.stop.icsId,
+                    };
+                    setDestination(targetLoc);
+                    setDestQuery(targetLoc.name);
+                    setOverlay('none');
+                    void executePlan(undefined, targetLoc);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold"
+                  style={{
+                    backgroundColor: 'var(--wl-action-bg)',
+                    color: 'var(--wl-action-text)',
+                  }}
+                >
+                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                  Route here
+                </button>
+              </div>
+
+              {board.stop.status?.replacementStop && (
+                <ClosureDetourStrip
+                  closedStopLetter={board.stop.stopLetter}
+                  closedName={board.stop.name}
+                  replacement={board.stop.status.replacementStop}
+                />
+              )}
+
+              {board.disruptions.length > 0 && !board.stop.status?.replacementStop && (
+                <div className="rounded-xl border border-[#d97706] bg-[var(--wl-warn-surface)] px-3 py-2 text-xs text-[var(--wl-text)]">
+                  <div className="font-bold text-[#d97706]">{board.disruptions[0].title}</div>
+                  <p className="mt-0.5 text-[11px]">{board.disruptions[0].plainExplanation}</p>
+                </div>
+              )}
+
+              {/* Line filter pills */}
+              {lineNames.length > 1 && (
+                <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => setStopBoardLineFilter('all')}
+                    className="h-8 shrink-0 rounded-lg px-2.5 text-[11px] font-bold"
+                    style={{
+                      backgroundColor:
+                        stopBoardLineFilter === 'all'
+                          ? 'var(--wl-action-bg)'
+                          : 'var(--wl-surface-subtle)',
+                      color:
+                        stopBoardLineFilter === 'all'
+                          ? 'var(--wl-action-text)'
+                          : 'var(--wl-muted)',
+                    }}
+                  >
+                    All
+                  </button>
+                  {lineNames.map((ln) => {
+                    const sel = stopBoardLineFilter === ln;
+                    return (
+                      <button
+                        key={ln}
+                        type="button"
+                        onClick={() => setStopBoardLineFilter(ln)}
+                        className="h-8 shrink-0 rounded-lg px-2.5 text-[11px] font-bold"
+                        style={{
+                          backgroundColor: sel
+                            ? 'var(--wl-action-bg)'
+                            : 'var(--wl-surface-subtle)',
+                          color: sel ? 'var(--wl-action-text)' : 'var(--wl-muted)',
+                        }}
+                      >
+                        {ln}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Live countdown list */}
+              {visibleArrivals.length === 0 ? (
+                <p className="py-5 text-center text-xs text-[var(--wl-muted)]">
+                  No live departures predicted right now. Check stop signage — empty countdowns do not confirm closure.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {visibleArrivals.map((arr) => (
+                    <div
+                      key={arr.id}
+                      className="flex items-center justify-between gap-2.5 rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <LineColorPill label={arr.lineName} mode={arr.mode} />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-[var(--wl-text)]">
+                            {arr.destinationName}
+                          </div>
+                          {arr.platformName && (
+                            <div className="truncate text-[11px] text-[var(--wl-muted)]">
+                              {arr.platformName}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-display text-sm font-extrabold text-[#16a34a]">
+                        {formatArrivalCountdown(arr.timeToStationSeconds)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </NativeModalDialog>
     </div>
   );

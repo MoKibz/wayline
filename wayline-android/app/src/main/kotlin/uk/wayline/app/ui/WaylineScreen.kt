@@ -1,6 +1,8 @@
 package uk.wayline.app.ui
 
 import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -61,11 +63,13 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
@@ -118,13 +122,22 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import uk.wayline.app.domain.ActiveTripState
+import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.JourneyModel
+import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedSlot
+import uk.wayline.app.domain.StopBoardModel
+import uk.wayline.app.domain.StopHealth
 import uk.wayline.app.domain.ThemeMode
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
@@ -241,6 +254,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       journey = displayedJourney,
       activeTrip = state.activeTrip,
       mutedPreviousPath = state.activeTrip?.previousMutedPath.orEmpty(),
+      nearbyStops = state.nearbyStops,
       liveGps = state.liveGps,
       liveHeadingDeg = state.liveHeadingDeg,
       followUser = state.followUser,
@@ -254,6 +268,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       topPaddingPx = effectiveTopPadPx,
       bottomPaddingPx = effectiveBottomPadPx,
       onUserGesture = viewModel::onUserDraggedMap,
+      onSelectStop = viewModel::openStopBoard,
       modifier = Modifier.fillMaxSize()
     )
 
@@ -346,6 +361,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           DockSurface.IDLE -> IdleMapDock(
             state = state,
             onTapSearch = { viewModel.openSearch(SearchField.DESTINATION) },
+            onTapNearby = { viewModel.openOverlay(OverlaySheet.NEARBY_STOPS) },
             onTapSlot = viewModel::tapQuickSlot,
             onTapRecent = viewModel::repeatTrip
           )
@@ -370,12 +386,14 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             },
             onSwap = viewModel::swapOriginAndDestination,
             onSelectFilter = viewModel::selectFilter,
+            onSetSchedule = viewModel::setSchedule,
             onSelectPlace = viewModel::selectSuggestion,
             onSubmit = viewModel::planCurrentRoute
           )
           DockSurface.PREVIEW -> state.recommended?.let { journey ->
             RoutePreviewDock(
               journey = journey,
+              scheduleLabel = if (state.departureMode != DepartureMode.NOW) state.scheduleChipLabel else null,
               alternativesCount = state.alternatives.size,
               spineExpanded = state.spineExpanded,
               expandedMaxHeight = expandedDrawerMaxHeight,
@@ -400,6 +418,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               onReroute = viewModel::manualRerouteNow,
               onOpenAlternatives = { viewModel.openOverlay(OverlaySheet.ALTERNATIVES) },
               onDismissNotice = viewModel::dismissRerouteNotice,
+              onRevertReroute = viewModel::revertRerouteToPrevious,
               onRequestExit = viewModel::requestEndTripConfirm
             )
           }
@@ -453,6 +472,23 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             onDeleteSaved = viewModel::deleteSavedPlace,
             onDeleteRecent = viewModel::deleteRecentTrip,
             onWipeData = viewModel::wipePrivacyData
+          )
+          OverlaySheet.NEARBY_STOPS -> NearbyStopsSheet(
+            stops = state.nearbyStops,
+            isLoading = state.isLoadingNearby,
+            hasLiveLondonGps = state.hasLiveLondonOrigin,
+            maxHeight = modalSheetMaxHeight,
+            onRefresh = { viewModel.refreshNearbyStops(force = true) },
+            onSelectStop = { stop -> viewModel.openStopBoard(stop.id, stop.name) }
+          )
+          OverlaySheet.STOP_BOARD -> StopBoardSheet(
+            board = state.stopBoard,
+            fallbackName = state.selectedStopFallbackName,
+            isLoading = state.isLoadingStopBoard,
+            isOnline = state.isOnline,
+            maxHeight = modalSheetMaxHeight,
+            onRefresh = { viewModel.refreshSelectedStopBoard(startLoop = false) },
+            onRouteHere = viewModel::routeToStopFromBoard
           )
           OverlaySheet.NONE -> Unit
         }
@@ -927,6 +963,7 @@ private fun SolidCircleButton(
 private fun IdleMapDock(
   state: WaylineUiState,
   onTapSearch: () -> Unit,
+  onTapNearby: () -> Unit,
   onTapSlot: (SavedSlot) -> Unit,
   onTapRecent: (uk.wayline.app.domain.RecentTripModel) -> Unit
 ) {
@@ -1010,6 +1047,28 @@ private fun IdleMapDock(
           .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
+        Row(
+          modifier = Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.gpsSurface)
+            .clickable(onClick = onTapNearby)
+            .padding(horizontal = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.LocationOn,
+            contentDescription = null,
+            tint = LiveGpsBlue,
+            modifier = Modifier.size(15.dp)
+          )
+          Text(
+            text = "Nearby",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = LiveGpsBlue
+          )
+        }
         QuickSlotChip(icon = Icons.Rounded.Home, label = "Home") { onTapSlot(SavedSlot.HOME) }
         QuickSlotChip(icon = Icons.Rounded.School, label = "Uni") { onTapSlot(SavedSlot.UNI) }
         QuickSlotChip(icon = Icons.Rounded.WorkOutline, label = "Work") { onTapSlot(SavedSlot.WORK) }
@@ -1078,12 +1137,15 @@ private fun SearchDockSheet(
   onUseLiveGps: () -> Unit,
   onSwap: () -> Unit,
   onSelectFilter: (RouteFilter) -> Unit,
+  onSetSchedule: (DepartureMode, String?, String?) -> Unit,
   onSelectPlace: (PlaceItem) -> Unit,
   onSubmit: () -> Unit
 ) {
   val palette = LocalWaylinePalette.current
+  val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val destFocusRequester = remember { FocusRequester() }
+  var showSchedulePanel by remember { mutableStateOf(false) }
 
   LaunchedEffect(state.editingOrigin) {
     if (!state.editingOrigin) {
@@ -1227,7 +1289,7 @@ private fun SearchDockSheet(
           )
           MinimalSearchInput(
             value = state.destinationText,
-            placeholder = if (state.pendingSaveSlot != null) "Station, stop or postcode" else "Where to? (station, stop, postcode)",
+            placeholder = if (state.pendingSaveSlot != null) "Station, venue or postcode" else "Where to? (station, venue, postcode)",
             onFocus = { onFocusField(SearchField.DESTINATION) },
             onValueChange = { onQueryChange(SearchField.DESTINATION, it) },
             onDone = {
@@ -1334,28 +1396,212 @@ private fun SearchDockSheet(
       }
 
       if (state.pendingSaveSlot == null) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          RouteFilter.entries.forEach { filt ->
-            val selected = state.filter == filt
-            Box(
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            val isScheduled = state.departureMode != DepartureMode.NOW
+            Row(
               modifier = Modifier
                 .height(38.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (selected) palette.primaryActionBg else palette.elevated)
-                .clickable { onSelectFilter(filt) }
-                .padding(horizontal = 13.dp),
-              contentAlignment = Alignment.Center
+                .background(if (isScheduled) palette.gpsSurface else palette.elevated)
+                .border(
+                  width = 1.dp,
+                  color = if (isScheduled || showSchedulePanel) LiveGpsBlue else androidx.compose.ui.graphics.Color.Transparent,
+                  shape = RoundedCornerShape(10.dp)
+                )
+                .clickable { showSchedulePanel = !showSchedulePanel }
+                .padding(horizontal = 11.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-              Text(
-                text = filt.shortLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (selected) palette.primaryActionText else palette.subtle
+              Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = if (isScheduled) LiveGpsBlue else palette.text,
+                modifier = Modifier.size(14.dp)
               )
+              Text(
+                text = state.scheduleChipLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (isScheduled) LiveGpsBlue else palette.text
+              )
+            }
+
+            RouteFilter.entries.forEach { filt ->
+              val selected = state.filter == filt
+              Box(
+                modifier = Modifier
+                  .height(38.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(if (selected) palette.primaryActionBg else palette.elevated)
+                  .clickable { onSelectFilter(filt) }
+                  .padding(horizontal = 13.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Text(
+                  text = filt.shortLabel,
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = if (selected) palette.primaryActionText else palette.subtle
+                )
+              }
+            }
+          }
+
+          AnimatedVisibility(visible = showSchedulePanel) {
+            val londonZone = ZoneId.of("Europe/London")
+            val curDate = state.scheduleDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+              ?: ZonedDateTime.now(londonZone).toLocalDate()
+            val curTime = state.scheduleTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+              ?: ZonedDateTime.now(londonZone).plusMinutes(15).toLocalTime()
+
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.elevated)
+                .border(1.dp, palette.hairline, RoundedCornerShape(16.dp))
+                .padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                DepartureMode.entries.forEach { mode ->
+                  val active = state.departureMode == mode
+                  Box(
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(34.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(if (active) palette.primaryActionBg else palette.sheet)
+                      .clickable {
+                        onSetSchedule(mode, state.scheduleDate, state.scheduleTime)
+                        if (mode == DepartureMode.NOW) showSchedulePanel = false
+                      },
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Text(
+                      text = mode.shortLabel,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = if (active) palette.primaryActionText else palette.subtle
+                    )
+                  }
+                }
+              }
+
+              if (state.departureMode != DepartureMode.NOW) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  val fmtTime = DateTimeFormatter.ofPattern("HH:mm")
+                  listOf(
+                    "+15m" to { ZonedDateTime.now(londonZone).plusMinutes(15) },
+                    "+30m" to { ZonedDateTime.now(londonZone).plusMinutes(30) },
+                    "+1h" to { ZonedDateTime.now(londonZone).plusHours(1) }
+                  ).forEach { (lbl, fn) ->
+                    Box(
+                      modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.sheet)
+                        .clickable {
+                          val t = fn()
+                          onSetSchedule(state.departureMode, t.toLocalDate().toString(), t.format(fmtTime))
+                        }
+                        .padding(horizontal = 10.dp),
+                      contentAlignment = Alignment.Center
+                    ) {
+                      Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.text)
+                    }
+                  }
+                  Box(
+                    modifier = Modifier
+                      .height(30.dp)
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(palette.sheet)
+                      .clickable {
+                        val tom = ZonedDateTime.now(londonZone).toLocalDate().plusDays(1).toString()
+                        onSetSchedule(state.departureMode, tom, "08:30")
+                      }
+                      .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Text("Tom 08:30", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.text)
+                  }
+                }
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(38.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(palette.sheet)
+                      .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                      .clickable {
+                        DatePickerDialog(
+                          context,
+                          { _, y, m, d ->
+                            val picked = LocalDate.of(y, m + 1, d).toString()
+                            onSetSchedule(state.departureMode, picked, state.scheduleTime)
+                          },
+                          curDate.year,
+                          curDate.monthValue - 1,
+                          curDate.dayOfMonth
+                        ).show()
+                      }
+                      .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                  ) {
+                    Text(
+                      text = curDate.toString(),
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                      color = palette.text
+                    )
+                  }
+
+                  Box(
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(38.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(palette.sheet)
+                      .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                      .clickable {
+                        TimePickerDialog(
+                          context,
+                          { _, h, min ->
+                            val picked = "%02d:%02d".format(h, min)
+                            onSetSchedule(state.departureMode, state.scheduleDate, picked)
+                          },
+                          curTime.hour,
+                          curTime.minute,
+                          true
+                        ).show()
+                      }
+                      .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                  ) {
+                    Text(
+                      text = "%02d:%02d".format(curTime.hour, curTime.minute),
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                      color = palette.text
+                    )
+                  }
+                }
+              }
             }
           }
         }
@@ -1556,6 +1802,7 @@ private fun ExpandableCardHandle(
 @Composable
 private fun RoutePreviewDock(
   journey: JourneyModel,
+  scheduleLabel: String?,
   alternativesCount: Int,
   spineExpanded: Boolean,
   expandedMaxHeight: Dp,
@@ -1635,6 +1882,29 @@ private fun RoutePreviewDock(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+          scheduleLabel?.let { sched ->
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.gpsSurface)
+                .clickable(onClick = onBack)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = LiveGpsBlue,
+                modifier = Modifier.size(12.dp)
+              )
+              Text(
+                text = sched,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = LiveGpsBlue
+              )
+            }
+          }
           FareBadge(fare = journey.fare, compact = true)
 
           Box(
@@ -1845,6 +2115,7 @@ private fun ActiveTurnHud(
   onReroute: () -> Unit,
   onOpenAlternatives: () -> Unit,
   onDismissNotice: () -> Unit,
+  onRevertReroute: () -> Unit,
   onRequestExit: () -> Unit
 ) {
   val palette = LocalWaylinePalette.current
@@ -1968,6 +2239,47 @@ private fun ActiveTurnHud(
               style = MaterialTheme.typography.labelSmall,
               color = palette.text
             )
+          }
+          if (!notice.isFailure && notice.replacementJourney != null) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.sheet)
+                .padding(8.dp)
+            ) {
+              ProportionalJourneyBar(journey = notice.replacementJourney)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(9.dp))
+                  .background(StatusClear)
+                  .clickable(onClick = onDismissNotice)
+                  .padding(horizontal = 12.dp, vertical = 7.dp)
+              ) {
+                Text(
+                  "Use new route",
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = androidx.compose.ui.graphics.Color.White
+                )
+              }
+              if (notice.previousJourney != null && !notice.wasBlocking) {
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.sheet)
+                    .clickable(onClick = onRevertReroute)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                  Text(
+                    "Keep previous",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = palette.text
+                  )
+                }
+              }
+            }
           }
           if (notice.isFailure) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3013,6 +3325,363 @@ private fun SavedAndSettingsSheet(
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = StatusClosed
           )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * OVERLAY 4: Nearby London Stops Sheet sorted by walking distance.
+ */
+@Composable
+private fun NearbyStopsSheet(
+  stops: List<NearbyStopModel>,
+  isLoading: Boolean,
+  hasLiveLondonGps: Boolean,
+  maxHeight: Dp,
+  onRefresh: () -> Unit,
+  onSelectStop: (NearbyStopModel) -> Unit
+) {
+  val palette = LocalWaylinePalette.current
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 280.dp, max = maxHeight)
+      .navigationBarsPadding(),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 18.dp, vertical = 4.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(text = "Nearby stops", style = MaterialTheme.typography.titleLarge, color = palette.text)
+        Text(
+          text = if (hasLiveLondonGps) "Sorted by walking distance from live GPS" else "Central London stops · enable GPS for stops near you",
+          style = MaterialTheme.typography.labelSmall,
+          color = palette.subtle
+        )
+      }
+      SolidCircleButton(icon = Icons.Rounded.Refresh, description = "Refresh nearby stops", onClick = onRefresh)
+    }
+
+    if (isLoading && stops.isEmpty()) {
+      Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.text)
+      }
+    } else if (stops.isEmpty()) {
+      Text(
+        text = "No London stops found within 450m.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = palette.subtle,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)
+      )
+    } else {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        items(stops, key = { it.id }) { stop ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(16.dp))
+              .background(palette.elevated)
+              .clickable { onSelectStop(stop) }
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              if (stop.stopLetter != null) {
+                LondonStopDisc(letter = stop.stopLetter)
+              } else {
+                ModeColorDots(modes = stop.modes)
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = stop.name,
+                  style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                  color = palette.text,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                val sub = stop.towards?.let { "→ $it" } ?: stop.lines.take(5).joinToString(" · ").ifBlank { "Tap for live board" }
+                Text(
+                  text = sub,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = palette.subtle,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = TransitEngine.formatDistance(stop.distanceMetres),
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = palette.subtle
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * OVERLAY 5: Live Tap-a-Stop Departure Board (5-state closure health, replacement detour, line filter & 15s countdowns).
+ */
+@Composable
+private fun StopBoardSheet(
+  board: StopBoardModel?,
+  fallbackName: String,
+  isLoading: Boolean,
+  isOnline: Boolean,
+  maxHeight: Dp,
+  onRefresh: () -> Unit,
+  onRouteHere: (StopBoardModel) -> Unit
+) {
+  val palette = LocalWaylinePalette.current
+  var lineFilter by remember(board?.stopId) { mutableStateOf("ALL") }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 280.dp, max = maxHeight)
+      .navigationBarsPadding()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 18.dp, vertical = 6.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = board?.name ?: fallbackName.ifBlank { "Live departures" },
+          style = MaterialTheme.typography.titleLarge,
+          color = palette.text,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis
+        )
+        Text(
+          text = when {
+            !isOnline -> "Offline · reconnect for live countdowns"
+            board != null -> "Live TfL board · updated ${formatEpochClock(board.checkedAtMs)}"
+            else -> "Checking live departures…"
+          },
+          style = MaterialTheme.typography.labelSmall,
+          color = if (isOnline) palette.subtle else StatusWarn
+        )
+      }
+      SolidCircleButton(icon = Icons.Rounded.Refresh, description = "Refresh departure board", onClick = onRefresh)
+    }
+
+    if (isLoading && board == null) {
+      Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.text)
+      }
+    } else if (board == null) {
+      Text(
+        text = "Could not load live departures for this stop right now.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = palette.subtle
+      )
+    } else {
+      val isClosed = board.health == StopHealth.CLOSED
+      val isWarn = board.health == StopHealth.DIVERTED || board.health == StopHealth.RESTRICTED
+      val isUnknown = board.health == StopHealth.UNKNOWN
+      val pillBg = when {
+        isClosed -> palette.closedSurface
+        isWarn -> palette.warnSurface
+        isUnknown -> palette.elevated
+        else -> palette.clearSurface
+      }
+      val pillFg = when {
+        isClosed -> StatusClosed
+        isWarn -> StatusWarn
+        isUnknown -> palette.subtle
+        else -> StatusClear
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          board.stopLetter?.let { LondonStopDisc(letter = it, isClosed = isClosed, modifier = Modifier.size(30.dp)) }
+          Row(
+            modifier = Modifier
+              .clip(CircleShape)
+              .background(pillBg)
+              .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+          ) {
+            Icon(
+              imageVector = when {
+                isClosed -> Icons.Rounded.ErrorOutline
+                isWarn -> Icons.Rounded.WarningAmber
+                isUnknown -> Icons.AutoMirrored.Rounded.HelpOutline
+                else -> Icons.Rounded.CheckCircleOutline
+              },
+              contentDescription = null,
+              tint = pillFg,
+              modifier = Modifier.size(14.dp)
+            )
+            Text(
+              text = board.statusLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = pillFg
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.primaryActionBg)
+            .clickable { onRouteHere(board) }
+            .padding(horizontal = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Navigation,
+            contentDescription = null,
+            tint = palette.primaryActionText,
+            modifier = Modifier.size(14.dp)
+          )
+          Text(
+            text = "Route here",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = palette.primaryActionText
+          )
+        }
+      }
+
+      board.replacementStop?.let { rep ->
+        ClosureDetourStrip(
+          closedStopLetter = board.stopLetter,
+          closedName = board.name,
+          replacement = rep
+        )
+      }
+
+      if (board.replacementStop == null && !board.disruptionSummary.isNullOrBlank()) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.warnSurface)
+            .border(1.dp, StatusWarn, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+          board.disruptionTitle?.let {
+            Text(it, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = StatusWarn)
+          }
+          Text(board.disruptionSummary, style = MaterialTheme.typography.labelSmall, color = palette.text)
+        }
+      }
+
+      val distinctLines = remember(board.arrivals) {
+        board.arrivals.map { it.lineName }.distinct().take(8)
+      }
+      if (distinctLines.size > 1) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          listOf("ALL" to "All")
+            .plus(distinctLines.map { it to it })
+            .forEach { (key, label) ->
+              val sel = lineFilter == key
+              Box(
+                modifier = Modifier
+                  .height(32.dp)
+                  .clip(RoundedCornerShape(9.dp))
+                  .background(if (sel) palette.primaryActionBg else palette.elevated)
+                  .clickable { lineFilter = key }
+                  .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = if (sel) palette.primaryActionText else palette.subtle
+                )
+              }
+            }
+        }
+      }
+
+      val visibleArrivals = if (lineFilter == "ALL") board.arrivals else board.arrivals.filter { it.lineName == lineFilter }
+      if (visibleArrivals.isEmpty()) {
+        Text(
+          text = "No live departures predicted right now. Empty countdowns do not confirm stop closure.",
+          style = MaterialTheme.typography.labelMedium,
+          color = palette.subtle,
+          modifier = Modifier.padding(vertical = 8.dp)
+        )
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+          visibleArrivals.forEach { arr ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(13.dp))
+                .background(palette.elevated)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+              ) {
+                LineColorPill(label = arr.lineName, mode = arr.mode, colorHex = arr.colorHex)
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = arr.destination,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                  arr.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                    Text(text = plat, style = MaterialTheme.typography.labelSmall, color = palette.subtle, maxLines = 1)
+                  }
+                }
+              }
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = arr.countdownLabel,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = StatusClear
+              )
+            }
+          }
         }
       }
     }

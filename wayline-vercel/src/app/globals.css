@@ -154,6 +154,7 @@ body {
   height: 100%;
   background-color: var(--wl-bg);
   color: var(--wl-text);
+  accent-color: var(--wl-accent);
   font-family: var(--font-sans, "DM Sans", system-ui, -apple-system, sans-serif);
   -webkit-font-smoothing: antialiased;
 }

@@ -26,15 +26,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import uk.wayline.app.BuildConfig
 import uk.wayline.app.domain.ArrivalItem
+import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.DisruptionAlert
 import uk.wayline.app.domain.GeoPoint
 import uk.wayline.app.domain.JourneyFare
 import uk.wayline.app.domain.JourneyLegModel
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.LineStatusItem
+import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.ReplacementStop
 import uk.wayline.app.domain.RouteFilter
+import uk.wayline.app.domain.StopBoardModel
 import uk.wayline.app.domain.StopHealth
 import uk.wayline.app.domain.StopNode
 import uk.wayline.app.domain.TransitEngine
@@ -194,15 +197,18 @@ class TflRepository(
   suspend fun planJourney(
     origin: PlaceItem,
     destination: PlaceItem,
-    filter: RouteFilter
+    filter: RouteFilter,
+    departureMode: DepartureMode = DepartureMode.NOW,
+    scheduleDate: String? = null,
+    scheduleTime: String? = null
   ): PlanOutcome {
     val bodyObj = buildJsonObject {
       put("origin", placeToGatewayJson(origin))
       put("destination", placeToGatewayJson(destination))
-      put("preferences", filterToGatewayJson(filter))
+      put("preferences", filterToGatewayJson(filter, departureMode, scheduleDate, scheduleTime))
     }
     val payload = bodyObj.toString()
-    val cacheKey = "plan:${origin.id}|${destination.id}|${filter.name}"
+    val cacheKey = "plan:${origin.id}|${destination.id}|${filter.name}|${departureMode.name}|${scheduleDate.orEmpty()}|${scheduleTime.orEmpty()}"
 
     val rawRes = postJson(
       url = apiUrl("api/journeys/plan"),
@@ -306,6 +312,111 @@ class TflRepository(
     lineId: String?,
     direction: String?
   ): List<ArrivalItem> = fetchArrivalsResult(stopId, lineId, direction).getOrDefault(emptyList())
+
+  /**
+   * Fetches nearby London stations & bus stops around coordinates via Wayline Gateway (`GET /api/stops/nearby`).
+   */
+  suspend fun fetchNearbyStopsResult(lat: Double, lon: Double, radius: Int = 450): Result<List<NearbyStopModel>> {
+    val path = "api/stops/nearby?lat=${"%.5f".format(lat)}&lon=${"%.5f".format(lon)}&radius=$radius"
+    val res = getCachedJson(apiUrl(path), ttlSeconds = 60)
+    if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Nearby stops unavailable"))
+
+    val parsed = runCatching {
+      val arr = json.parseToJsonElement(res.getOrThrow()).jsonObject["stops"] as? JsonArray
+        ?: return@runCatching emptyList()
+      arr.mapNotNull { elem ->
+        val obj = elem.jsonObject
+        val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+        val name = cleanStopTitle(obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null)
+        val pt = parseCoords(obj["coordinates"] as? JsonObject) ?: return@mapNotNull null
+        val modes = (obj["modes"] as? JsonArray)
+          ?.map { TransitEngine.fromTflMode(it.jsonPrimitive.content) }
+          ?.distinct()
+          ?.filter { it.isTransit }
+          .orEmpty()
+        val lines = (obj["lines"] as? JsonArray)
+          ?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }
+          .orEmpty()
+        NearbyStopModel(
+          id = id,
+          name = name,
+          stopLetter = obj["stopLetter"]?.jsonPrimitive?.content,
+          towards = obj["towards"]?.jsonPrimitive?.content,
+          distanceMetres = obj["distanceMetres"]?.jsonPrimitive?.intOrNull ?: 0,
+          point = pt,
+          modes = modes,
+          lines = lines
+        )
+      }
+    }.getOrDefault(emptyList())
+    return Result.success(parsed)
+  }
+
+  /**
+   * Single-roundtrip live stop departure board (5-state closure health + verified replacement + live departures).
+   */
+  suspend fun fetchStopBoardResult(stopId: String): Result<StopBoardModel> {
+    val res = getCachedJson(apiUrl("api/stops/${encode(stopId)}/board"), ttlSeconds = 15)
+    if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Departure board unavailable"))
+
+    return runCatching {
+      val root = json.parseToJsonElement(res.getOrThrow()).jsonObject
+      val stopObj = root["stop"]?.jsonObject ?: error("Missing stop")
+      val statusObj = stopObj["status"] as? JsonObject
+      val repObj = statusObj?.get("replacementStop") as? JsonObject
+      val modes = (stopObj["modes"] as? JsonArray)
+        ?.map { TransitEngine.fromTflMode(it.jsonPrimitive.content) }
+        ?.distinct()
+        ?.filter { it.isTransit }
+        .orEmpty()
+
+      val arrivals = (root["arrivals"] as? JsonArray)?.mapNotNull { elem ->
+        val a = elem.jsonObject
+        val lId = a["lineId"]?.jsonPrimitive?.content.orEmpty()
+        val mode = TransitEngine.fromTflMode(a["mode"]?.jsonPrimitive?.content, lId)
+        val secs = a["timeToStationSeconds"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+        val lName = a["lineName"]?.jsonPrimitive?.content ?: lId.ifBlank { mode.label }
+        val dest = cleanStopTitle(a["destinationName"]?.jsonPrimitive?.content ?: a["towards"]?.jsonPrimitive?.content ?: lName)
+        ArrivalItem(
+          id = a["id"]?.jsonPrimitive?.content ?: "$lId-$secs-$dest",
+          lineName = lName,
+          destination = dest,
+          secondsToStation = secs.coerceAtLeast(0),
+          platform = a["platformName"]?.jsonPrimitive?.content,
+          mode = mode,
+          colorHex = TransitEngine.tflLineColorHex(lId, mode)
+        )
+      }.orEmpty().sortedBy { it.secondsToStation }
+
+      val firstDis = (root["disruptions"] as? JsonArray)?.firstOrNull()?.jsonObject
+
+      StopBoardModel(
+        stopId = stopObj["id"]?.jsonPrimitive?.content ?: stopId,
+        name = cleanStopTitle(stopObj["name"]?.jsonPrimitive?.content ?: stopId),
+        stopLetter = stopObj["stopLetter"]?.jsonPrimitive?.content,
+        towards = stopObj["towards"]?.jsonPrimitive?.content,
+        point = parseCoords(stopObj["coordinates"] as? JsonObject),
+        modes = modes,
+        health = parseStopHealth(statusObj?.get("category")?.jsonPrimitive?.content),
+        statusLabel = statusObj?.get("label")?.jsonPrimitive?.content ?: "Status unverified",
+        replacementStop = repObj?.let { rep ->
+          ReplacementStop(
+            stopId = rep["stopId"]?.jsonPrimitive?.content.orEmpty(),
+            name = cleanStopTitle(rep["name"]?.jsonPrimitive?.content ?: "Nearby stop"),
+            stopLetter = rep["stopLetter"]?.jsonPrimitive?.content,
+            distanceMetres = rep["walkingDistanceMetres"]?.jsonPrimitive?.intOrNull,
+            walkMinutes = rep["walkingMinutes"]?.jsonPrimitive?.intOrNull,
+            lineName = rep["lineName"]?.jsonPrimitive?.content ?: "Bus",
+            point = parseCoords(rep["coordinates"] as? JsonObject)
+          )
+        },
+        disruptionTitle = firstDis?.get("title")?.jsonPrimitive?.content,
+        disruptionSummary = firstDis?.get("plainExplanation")?.jsonPrimitive?.content,
+        arrivals = arrivals,
+        checkedAtMs = System.currentTimeMillis()
+      )
+    }
+  }
 
   /**
    * Fetches Tube, Elizabeth, Overground, DLR, Tram, National Rail statuses AND Bus stop closures via Wayline Gateway.
@@ -414,7 +525,12 @@ class TflRepository(
     place.icsId?.let { put("icsId", it) }
   }
 
-  private fun filterToGatewayJson(filter: RouteFilter): JsonObject = buildJsonObject {
+  private fun filterToGatewayJson(
+    filter: RouteFilter,
+    departureMode: DepartureMode = DepartureMode.NOW,
+    scheduleDate: String? = null,
+    scheduleTime: String? = null
+  ): JsonObject = buildJsonObject {
     val profile = when (filter) {
       RouteFilter.FASTEST -> "fastest"
       RouteFilter.BUS_ONLY -> "bus-only"
@@ -428,7 +544,11 @@ class TflRepository(
       if (filter == RouteFilter.BUS_ONLY) add(JsonPrimitive("public-bus"))
     })
     put("stepFree", filter == RouteFilter.STEP_FREE)
-    put("departureMode", "now")
+    put("departureMode", departureMode.apiValue)
+    if (departureMode != DepartureMode.NOW && !scheduleDate.isNullOrBlank() && !scheduleTime.isNullOrBlank()) {
+      put("date", scheduleDate)
+      put("time", scheduleTime)
+    }
   }
 
   private fun parseGatewayLocation(obj: JsonObject): PlaceItem? {

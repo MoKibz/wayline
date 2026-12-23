@@ -27,6 +27,13 @@ enum class RouteFilter(val shortLabel: String) {
 }
 
 @Serializable
+enum class DepartureMode(val apiValue: String, val shortLabel: String) {
+  NOW("now", "Leave now"),
+  DEPART_AT("depart-at", "Depart"),
+  ARRIVE_BY("arrive-by", "Arrive")
+}
+
+@Serializable
 enum class StopHealth(val badgeText: String) {
   CLEAR("Clear"),
   CLOSED("Closed"),
@@ -229,6 +236,34 @@ data class LineStatusItem(
   val isGoodService: Boolean get() = severity == 10
 }
 
+@Serializable
+data class NearbyStopModel(
+  val id: String,
+  val name: String,
+  val stopLetter: String? = null,
+  val towards: String? = null,
+  val distanceMetres: Int,
+  val point: GeoPoint,
+  val modes: List<TransportMode> = emptyList(),
+  val lines: List<String> = emptyList()
+)
+
+data class StopBoardModel(
+  val stopId: String,
+  val name: String,
+  val stopLetter: String? = null,
+  val towards: String? = null,
+  val point: GeoPoint? = null,
+  val modes: List<TransportMode> = emptyList(),
+  val health: StopHealth = StopHealth.UNKNOWN,
+  val statusLabel: String = "Status unverified",
+  val replacementStop: ReplacementStop? = null,
+  val disruptionTitle: String? = null,
+  val disruptionSummary: String? = null,
+  val arrivals: List<ArrivalItem> = emptyList(),
+  val checkedAtMs: Long = System.currentTimeMillis()
+)
+
 enum class TripPhase {
   WALKING,
   AT_STOP,
@@ -240,7 +275,10 @@ data class RerouteNotice(
   val isFailure: Boolean = false,
   val headline: String,
   val detail: String = "",
-  val timeDelta: String? = null
+  val timeDelta: String? = null,
+  val previousJourney: JourneyModel? = null,
+  val replacementJourney: JourneyModel? = null,
+  val wasBlocking: Boolean = false
 )
 
 data class ActiveTripState(

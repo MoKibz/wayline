@@ -222,24 +222,128 @@ export async function searchLondonPostcodes(query: string): Promise<PostcodeMatc
   }
 }
 
+export interface PhotonPoiMatch {
+  name: string;
+  osmKey?: string;
+  osmValue?: string;
+  street?: string;
+  housenumber?: string;
+  district?: string;
+  city?: string;
+  postcode?: string;
+  lat: number;
+  lon: number;
+}
+
+/**
+ * Queries Photon (OpenStreetMap London-bounded POI & venue geocoder) in parallel with TfL
+ * so everyday London destinations ("Tate Modern", "UCL Student Centre", "Dishoom", etc.)
+ * resolve cleanly to WGS84 coordinates with borough & venue type disambiguation.
+ */
+export async function searchLondonPoisPhoton(query: string): Promise<PhotonPoiMatch[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return [];
+
+  try {
+    const res = await serverCache.getOrLoad<PhotonPoiMatch[]>(
+      `photon:${trimmed.toLowerCase()}`,
+      CACHE_TTL.PLACE_SEARCH_SECONDS,
+      async () => {
+        const url = new URL('https://photon.komoot.io/api/');
+        url.searchParams.set('q', trimmed);
+        url.searchParams.set('lat', '51.5074');
+        url.searchParams.set('lon', '-0.1278');
+        url.searchParams.set('bbox', '-0.55,51.28,0.34,51.70');
+        url.searchParams.set('limit', '6');
+        url.searchParams.set('lang', 'en');
+
+        const response = await fetch(url.toString(), {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'WaylineLondonTransit/2.0',
+          },
+          signal: AbortSignal.timeout(2600),
+        });
+        if (!response.ok) return [];
+        const body = (await response.json()) as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number] };
+            properties?: {
+              name?: string;
+              osm_key?: string;
+              osm_value?: string;
+              street?: string;
+              housenumber?: string;
+              district?: string;
+              locality?: string;
+              city?: string;
+              postcode?: string;
+              countrycode?: string;
+            };
+          }>;
+        };
+        const out: PhotonPoiMatch[] = [];
+        for (const f of body.features || []) {
+          const coords = f.geometry?.coordinates;
+          const props = f.properties;
+          if (!coords || coords.length < 2 || !props) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          if (lat < 51.26 || lat > 51.72 || lon < -0.56 || lon > 0.36) continue;
+          const baseName =
+            props.name?.trim() ||
+            [props.housenumber, props.street].filter(Boolean).join(' ').trim();
+          if (!baseName) continue;
+          out.push({
+            name: baseName,
+            osmKey: props.osm_key,
+            osmValue: props.osm_value,
+            street: props.street,
+            housenumber: props.housenumber,
+            district: props.district || props.locality,
+            city: props.city,
+            postcode: props.postcode,
+            lat,
+            lon,
+          });
+        }
+        return out;
+      }
+    );
+    return res.data;
+  } catch {
+    return [];
+  }
+}
+
 export interface NominatimAddressMatch {
   place_id: number;
+  name?: string;
   display_name: string;
   lat: string;
   lon: string;
   type?: string;
   category?: string;
+  address?: {
+    suburb?: string;
+    neighbourhood?: string;
+    city_district?: string;
+    borough?: string;
+    road?: string;
+    postcode?: string;
+  };
 }
 
 /**
- * Fallback Greater London street-address resolver used ONLY when a numbered street address
- * (e.g. "221B Baker Street") has zero direct matches in TfL StopPoint / Disambiguation.
+ * Greater London venue & street-address resolver (Nominatim, bounded to Greater London)
+ * for multi-token venue+area queries ("Dishoom Shoreditch") and numbered addresses ("221B Baker Street").
  */
 export async function searchLondonStreetAddressFallback(
   query: string
 ): Promise<NominatimAddressMatch[]> {
   const trimmed = query.trim();
-  if (trimmed.length < 4) return [];
+  if (trimmed.length < 3) return [];
 
   try {
     const res = await serverCache.getOrLoad<NominatimAddressMatch[]>(
@@ -248,18 +352,19 @@ export async function searchLondonStreetAddressFallback(
       async () => {
         const url = new URL('https://nominatim.openstreetmap.org/search');
         url.searchParams.set('format', 'jsonv2');
-        url.searchParams.set('q', `${trimmed}, London`);
+        url.searchParams.set('q', /london/i.test(trimmed) ? trimmed : `${trimmed}, London`);
         url.searchParams.set('countrycodes', 'gb');
         url.searchParams.set('viewbox', '-0.52,51.70,0.34,51.28');
         url.searchParams.set('bounded', '1');
-        url.searchParams.set('limit', '4');
+        url.searchParams.set('addressdetails', '1');
+        url.searchParams.set('limit', '5');
 
         const response = await fetch(url.toString(), {
           headers: {
             Accept: 'application/json',
-            'User-Agent': 'WaylineLondonTransit/1.0',
+            'User-Agent': 'WaylineLondonTransit/2.0',
           },
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(3400),
         });
         if (!response.ok) return [];
         const json = await response.json();

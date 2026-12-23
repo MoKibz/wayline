@@ -7,6 +7,8 @@ import { POST as planRouteHandler } from '@/app/api/journeys/plan/route';
 import { POST as replanRouteHandler } from '@/app/api/journeys/replan/route';
 import { GET as searchPlacesHandler } from '@/app/api/places/search/route';
 import { GET as statusHandler } from '@/app/api/status/route';
+import { GET as nearbyStopsHandler } from '@/app/api/stops/nearby/route';
+import { GET as stopBoardHandler } from '@/app/api/stops/[id]/board/route';
 import {
   planJourneys,
   replanActiveJourney,
@@ -827,5 +829,144 @@ describe('Wayline Domain, TfL Integration & Internal API Scenarios', () => {
     });
     expect(accurateDecision.nextProgress.gpsLowAccuracy).toBe(false);
     expect(accurateDecision.nextProgress.activeWalkStepIndex).toBe(1);
+  });
+
+  // Scenario 24: Photon + Nominatim London POI / venue search alongside TfL stops
+  it('24. resolves everyday London venues and campuses via Photon and Nominatim bounded to Greater London', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/StopPoint/Search/')) {
+        return jsonResponse({ matches: [] });
+      }
+      if (url.includes('photon.komoot.io')) {
+        if (url.toLowerCase().includes('ucl')) {
+          return jsonResponse({
+            features: [
+              {
+                geometry: { coordinates: [-0.13348, 51.52567] },
+                properties: {
+                  name: "Students' Union UCL",
+                  osm_key: 'amenity',
+                  osm_value: 'university',
+                  district: 'Bloomsbury',
+                  postcode: 'WC1H 0AY',
+                },
+              },
+            ],
+          });
+        }
+        return jsonResponse({ features: [] });
+      }
+      if (url.includes('/Journey/JourneyResults/')) {
+        return jsonResponse({ fromLocationDisambiguation: { disambiguationOptions: [] } });
+      }
+      if (url.includes('nominatim.openstreetmap.org')) {
+        return jsonResponse([
+          {
+            place_id: 901,
+            name: 'Dishoom',
+            display_name: 'Dishoom, 7 Boundary Street, Shoreditch, London',
+            lat: '51.5245',
+            lon: '-0.0766',
+            category: 'amenity',
+            type: 'restaurant',
+            address: { suburb: 'Shoreditch' },
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const ucl = await searchPlaces('UCL Student Centre');
+    expect(ucl.matches.length).toBeGreaterThanOrEqual(1);
+    expect(ucl.matches[0].name).toContain('UCL');
+    expect(ucl.matches[0].type).toBe('poi');
+
+    const dishoom = await searchPlaces('Dishoom Shoreditch');
+    expect(dishoom.matches.length).toBeGreaterThanOrEqual(1);
+    expect(dishoom.matches[0].name).toBe('Dishoom');
+    expect(dishoom.matches[0].area).toContain('Shoreditch');
+  });
+
+  // Scenario 25: Nearby London stops & live tap-a-stop departure board with closure status
+  it('25. serves nearby London stops sorted by distance and live departure boards with closure status', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/StopPoint?lat=')) {
+        return jsonResponse({
+          stopPoints: [
+            {
+              naptanId: '940GZZLUOXC',
+              commonName: 'Oxford Circus Underground Station',
+              lat: 51.5152,
+              lon: -0.1419,
+              distance: 72,
+              modes: ['tube'],
+              lines: [{ id: 'bakerloo', name: 'Bakerloo' }, { id: 'victoria', name: 'Victoria' }],
+            },
+            {
+              naptanId: '490000173RG',
+              commonName: 'Oxford Circus / Regent Street',
+              stopLetter: 'RG',
+              lat: 51.5154,
+              lon: -0.1416,
+              distance: 48,
+              modes: ['bus'],
+              lines: [{ id: '12', name: '12' }, { id: '159', name: '159' }],
+            },
+          ],
+        });
+      }
+      if (url.includes('/StopPoint/490000173RG/Arrivals')) {
+        return jsonResponse([
+          {
+            id: 'arr-1',
+            naptanId: '490000173RG',
+            stationName: 'Oxford Circus / Regent Street',
+            lineId: '159',
+            lineName: '159',
+            modeName: 'bus',
+            destinationName: 'Streatham',
+            timeToStation: 130,
+            expectedArrival: '2026-12-23T12:02:10Z',
+          },
+        ]);
+      }
+      if (url.includes('/StopPoint/490000173RG/Disruption')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/StopPoint/490000173RG')) {
+        return jsonResponse({
+          naptanId: '490000173RG',
+          commonName: 'Oxford Circus / Regent Street',
+          stopLetter: 'RG',
+          lat: 51.5154,
+          lon: -0.1416,
+          modes: ['bus'],
+          lines: [{ id: '159', name: '159' }],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const nearbyRes = await nearbyStopsHandler(
+      new Request('https://wayline-wayline-vercel.vercel.app/api/stops/nearby?lat=51.5152&lon=-0.1419')
+    );
+    expect(nearbyRes.status).toBe(200);
+    const nearbyJson = await nearbyRes.json();
+    expect(nearbyJson.stops).toHaveLength(2);
+    expect(nearbyJson.stops[0].stopLetter).toBe('RG');
+    expect(nearbyJson.stops[0].distanceMetres).toBe(48);
+
+    const boardRes = await stopBoardHandler(
+      new Request('https://wayline-wayline-vercel.vercel.app/api/stops/490000173RG/board'),
+      { params: Promise.resolve({ id: '490000173RG' }) }
+    );
+    expect(boardRes.status).toBe(200);
+    const boardJson = await boardRes.json();
+    expect(boardJson.stop.stopLetter).toBe('RG');
+    expect(boardJson.stop.status.category).toBe('no_reported_disruption');
+    expect(boardJson.arrivals).toHaveLength(1);
+    expect(boardJson.arrivals[0].lineName).toBe('159');
   });
 });

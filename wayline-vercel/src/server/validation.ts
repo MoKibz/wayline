@@ -105,6 +105,18 @@ export const StopIdSchema = z
   .trim()
   .regex(/^[A-Za-z0-9_-]{3,40}$/, 'Invalid stop identifier');
 
+export const NearbyStopsQuerySchema = z.object({
+  lat: z.coerce
+    .number()
+    .min(51.2, 'Location outside Greater London')
+    .max(51.78, 'Location outside Greater London'),
+  lon: z.coerce
+    .number()
+    .min(-1.05, 'Location outside Greater London')
+    .max(0.45, 'Location outside Greater London'),
+  radius: z.coerce.number().int().min(100).max(900).default(420),
+});
+
 export const ArrivalsQuerySchema = z.object({
   lineId: z
     .string()

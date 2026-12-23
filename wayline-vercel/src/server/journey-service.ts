@@ -16,6 +16,7 @@ import {
 } from '@/domain/disruptions';
 import {
   classifyLondonCoverage,
+  haversineMetres,
   isValidCoordinates,
   normalizeLineString,
 } from '@/domain/geo';
@@ -37,10 +38,12 @@ import type {
   JourneyProgress,
   Location,
   LocationType,
+  NearbyStop,
   ObstacleInfo,
   RerouteReason,
   RerouteResult,
   Stop,
+  StopDepartureBoard,
   StopStatus,
   TransportArrival,
   TransportLine,
@@ -51,6 +54,7 @@ import type {
 import { CACHE_TTL } from './cache';
 import {
   fetchTflJson,
+  searchLondonPoisPhoton,
   searchLondonPostcodes,
   searchLondonStreetAddressFallback,
   TflApiError,
@@ -220,9 +224,15 @@ function buildLocationAreaSubtitle(params: {
   return parts.join(' · ');
 }
 
+function formatOsmCategoryLabel(osmValue?: string, osmKey?: string): string {
+  const raw = (osmValue || osmKey || '').replace(/_/g, ' ').trim();
+  if (!raw || raw === 'yes' || raw === 'building' || raw === 'node') return 'London';
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 /**
- * Searches stations, interchange hubs, bus stops, London postcodes, landmarks, and street addresses
- * with area/mode disambiguation and Greater London geographic prioritisation (Section 8).
+ * Searches stations, interchange hubs, bus stops, London postcodes, venues/POIs (Photon + Nominatim),
+ * and street addresses with area/mode disambiguation and Greater London prioritisation (Section 8 + P1).
  */
 export async function searchPlaces(
   query: string,
@@ -235,18 +245,40 @@ export async function searchPlaces(
 
   const looksLikePostcode =
     POSTCODE_REGEX.test(trimmed) || (PARTIAL_POSTCODE_REGEX.test(trimmed) && /\d/.test(trimmed));
+  const queryLower = trimmed.toLowerCase();
 
-  const [tflStopRes, postcodeMatches] = await Promise.all([
+  const [tflStopRes, postcodeMatches, photonMatches] = await Promise.all([
     fetchTflJson<{ matches?: RawTflMatchedStop[] }>(
       `/StopPoint/Search/${encodeURIComponent(trimmed)}?maxResults=14&includeHubs=true`,
       CACHE_TTL.PLACE_SEARCH_SECONDS,
       { env, allow404Empty: { matches: [] } }
     ).catch(() => ({ data: { matches: [] }, fetchedAt: new Date().toISOString(), isCached: false })),
     looksLikePostcode ? searchLondonPostcodes(trimmed) : Promise.resolve([]),
+    !looksLikePostcode && trimmed.length >= 3
+      ? searchLondonPoisPhoton(trimmed)
+      : Promise.resolve([]),
   ]);
 
   const results: Array<{ location: Location; rankScore: number }> = [];
   const seenIds = new Set<string>();
+
+  const isDuplicateNearbyName = (name: string, coords?: Coordinates): boolean => {
+    const norm = name
+      .toLowerCase()
+      .replace(/\s+(underground|rail|dlr|overground)\s+station$/i, '')
+      .trim();
+    return results.some((r) => {
+      const existingNorm = r.location.name
+        .toLowerCase()
+        .replace(/\s+(underground|rail|dlr|overground)\s+station$/i, '')
+        .trim();
+      if (existingNorm !== norm) return false;
+      if (coords && r.location.coordinates) {
+        return haversineMetres(coords, r.location.coordinates) <= 120;
+      }
+      return true;
+    });
+  };
 
   // 1. Exact/Prefix Postcode results
   for (const pc of postcodeMatches) {
@@ -261,7 +293,7 @@ export async function searchPlaces(
         type: 'postcode',
         coordinates: { lat: pc.latitude, lon: pc.longitude },
       },
-      rankScore: 115,
+      rankScore: 118,
     });
   }
 
@@ -289,15 +321,15 @@ export async function searchPlaces(
     const isBusOnly = modes.length === 1 && modes[0] === 'public-bus';
     const type: LocationType = isHub ? 'hub' : isBusOnly ? 'bus_stop' : 'station';
 
-    const exactNameMatch =
-      item.name.toLowerCase() === trimmed.toLowerCase() ||
-      item.name
-        .toLowerCase()
-        .replace(/\s+(underground|rail|dlr)\s+station$/i, '') === trimmed.toLowerCase();
+    const cleanTitle = item.name
+      .toLowerCase()
+      .replace(/\s+(underground|rail|dlr)\s+station$/i, '');
+    const exactNameMatch = item.name.toLowerCase() === queryLower || cleanTitle === queryLower;
+    const startsWithQuery = cleanTitle.startsWith(queryLower);
 
     const rankScore =
-      (coverage === 'core' ? 80 : 45) +
-      (exactNameMatch ? 30 : 0) +
+      (coverage === 'core' ? 84 : 48) +
+      (exactNameMatch ? 32 : startsWithQuery ? 14 : 0) +
       (isHub ? 18 : 0) +
       Math.min(12, modes.length * 3);
 
@@ -323,13 +355,52 @@ export async function searchPlaces(
     });
   }
 
-  // 3. Landmarks, POIs & Street Addresses via TfL Journey Disambiguation probe (when needed)
-  const needsAddressOrPoiLookup =
+  // 3. Photon OpenStreetMap London Venues, Campuses, Museums, Restaurants & Streets
+  for (const poi of photonMatches) {
+    // Skip raw public transport nodes already served with richer TfL IDs above
+    if (
+      (poi.osmKey === 'railway' || poi.osmKey === 'public_transport' || poi.osmValue === 'bus_stop') &&
+      rawMatches.length > 0
+    ) {
+      continue;
+    }
+    const coords = { lat: poi.lat, lon: poi.lon };
+    if (classifyLondonCoverage(coords) === 'outside') continue;
+    if (isDuplicateNearbyName(poi.name, coords)) continue;
+
+    const id = `${poi.lat.toFixed(6)},${poi.lon.toFixed(6)}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const isStreetOrHouse = poi.osmKey === 'highway' || Boolean(poi.housenumber);
+    const type: LocationType = isStreetOrHouse ? 'address' : 'poi';
+    const catLabel = formatOsmCategoryLabel(poi.osmValue, poi.osmKey);
+    const areaBits = [poi.district || poi.street, catLabel, poi.postcode]
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+      .slice(0, 2);
+
+    const nameLower = poi.name.toLowerCase();
+    const exactPoi = nameLower === queryLower;
+    const startsPoi = nameLower.startsWith(queryLower);
+
+    results.push({
+      location: {
+        id,
+        name: poi.name,
+        area: areaBits.join(' · ') || 'Greater London',
+        type,
+        coordinates: coords,
+      },
+      rankScore: 76 + (exactPoi ? 30 : startsPoi ? 14 : 0),
+    });
+  }
+
+  // 4. Landmarks, POIs & Street Addresses via TfL Disambiguation probe when results are still sparse
+  const needsDisambigOrAddress =
     !looksLikePostcode && (results.length < 3 || /^\d+[A-Za-z]?\s+\S+/.test(trimmed));
 
-  if (needsAddressOrPoiLookup && trimmed.length >= 3) {
+  if (needsDisambigOrAddress && trimmed.length >= 3) {
     try {
-      // Probe against Westminster ICS (1000266) to obtain TfL's official place disambiguation list
       const disambigProbe = await fetchTflJson<RawTflJourneyResponse>(
         `/Journey/JourneyResults/${encodeURIComponent(trimmed)}/to/1000266?journeyPreference=LeastTime`,
         CACHE_TTL.PLACE_SEARCH_SECONDS,
@@ -348,11 +419,12 @@ export async function searchPlaces(
             : undefined;
         if (coords && classifyLondonCoverage(coords) === 'outside') continue;
 
-        seenIds.add(param);
-        // TfL formats POI commonNames as "Borough, Place Name"
         const commaIdx = rawName.indexOf(',');
         const borough = commaIdx > 0 ? rawName.slice(0, commaIdx).trim() : undefined;
         const cleanName = commaIdx > 0 ? rawName.slice(commaIdx + 1).trim() : rawName;
+        if (isDuplicateNearbyName(cleanName, coords)) continue;
+
+        seenIds.add(param);
         const pType = (opt.place?.placeType || '').toLowerCase();
         const type: LocationType = pType.includes('pointofinterest')
           ? 'poi'
@@ -373,38 +445,50 @@ export async function searchPlaces(
             type,
             coordinates: coords,
           },
-          rankScore: 65 + Math.round((opt.matchQuality || 800) / 100),
+          rankScore: 68 + Math.round((opt.matchQuality || 800) / 100),
         });
       }
     } catch {
-      // Non-fatal; proceed to street fallback if results are still empty
+      // Non-fatal; proceed to Nominatim venue/street fallback if needed
     }
   }
 
-  // 4. Street address fallback for numbered addresses (e.g. "221B Baker Street")
-  if (results.length === 0 && !looksLikePostcode) {
+  // 5. Nominatim London Venue + Street Address fallback (handles multi-token "Dishoom Shoreditch" & "221B Baker Street")
+  if (!looksLikePostcode && trimmed.length >= 3 && results.length < 2) {
     const fallbackAddresses = await searchLondonStreetAddressFallback(trimmed);
     for (const addr of fallbackAddresses) {
       const lat = Number(addr.lat);
       const lon = Number(addr.lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const coords = { lat, lon };
+      if (classifyLondonCoverage(coords) === 'outside') continue;
       const id = `${lat.toFixed(6)},${lon.toFixed(6)}`;
       if (seenIds.has(id)) continue;
-      seenIds.add(id);
 
       const parts = addr.display_name.split(',').map((s) => s.trim());
-      const shortTitle = parts.slice(0, 2).join(', ');
-      const area = parts.slice(2, 5).join(', ') || 'Greater London';
+      const shortTitle = addr.name?.trim() || parts.slice(0, 2).join(', ');
+      if (isDuplicateNearbyName(shortTitle, coords)) continue;
+      seenIds.add(id);
+
+      const suburb =
+        addr.address?.neighbourhood ||
+        addr.address?.suburb ||
+        addr.address?.city_district ||
+        addr.address?.borough ||
+        parts[2] ||
+        'Greater London';
+      const kind = formatOsmCategoryLabel(addr.type, addr.category);
+      const isPoi = addr.category === 'amenity' || addr.category === 'tourism' || addr.category === 'shop' || addr.category === 'leisure';
 
       results.push({
         location: {
           id,
           name: shortTitle,
-          area: `${area} · Address`,
-          type: 'address',
-          coordinates: { lat, lon },
+          area: `${suburb} · ${kind}`,
+          type: isPoi ? 'poi' : 'address',
+          coordinates: coords,
         },
-        rankScore: 60,
+        rankScore: 72,
       });
     }
   }
@@ -2162,6 +2246,142 @@ export async function getStopArrivals(
     arrivals: filtered,
     checkedAt: res.fetchedAt,
     isCached: res.isCached,
+  };
+}
+
+/**
+ * Retrieves nearby London stations and bus stops within radius metres of coordinates (GET /api/stops/nearby).
+ */
+export async function getNearbyStops(
+  lat: number,
+  lon: number,
+  radius = 420,
+  env: TflClientEnv = process.env
+): Promise<{ stops: NearbyStop[]; fetchedAt: string }> {
+  const roundedLat = lat.toFixed(4);
+  const roundedLon = lon.toFixed(4);
+  const stopTypes = 'NaptanPublicBusCoachTram,NaptanMetroStation,NaptanRailStation';
+
+  const res = await fetchTflJson<{
+    stopPoints?: Array<RawTflMatchedStop & { distance?: number }>;
+  }>(
+    `/StopPoint?lat=${roundedLat}&lon=${roundedLon}&stopTypes=${stopTypes}&radius=${radius}&returnLines=true`,
+    60,
+    { env, allow404Empty: { stopPoints: [] } }
+  );
+
+  const rawList = Array.isArray(res.data?.stopPoints) ? res.data.stopPoints : [];
+  const seen = new Set<string>();
+  const stops: NearbyStop[] = [];
+
+  for (const raw of rawList) {
+    const id = raw.naptanId || raw.id || '';
+    const name = raw.commonName || raw.name || '';
+    if (!id || !name || seen.has(id)) continue;
+    if (typeof raw.lat !== 'number' || typeof raw.lon !== 'number') continue;
+    if (!isValidCoordinates({ lat: raw.lat, lon: raw.lon })) continue;
+
+    const modes = (raw.modes || [])
+      .map((m) => fromTflMode(m))
+      .filter((m, idx, arr) => m !== 'walking' && m !== 'cycle' && arr.indexOf(m) === idx);
+    if (modes.length === 0) continue;
+
+    seen.add(id);
+    const towardsProp =
+      raw.towards ||
+      raw.additionalProperties?.find((p) => p.key?.toLowerCase() === 'towards')?.value;
+    const lines = (raw.lines || [])
+      .map((l) => l.name || l.id || '')
+      .filter(Boolean)
+      .slice(0, 8);
+    const dist =
+      typeof raw.distance === 'number' && Number.isFinite(raw.distance)
+        ? Math.round(raw.distance)
+        : haversineMetres({ lat, lon }, { lat: raw.lat, lon: raw.lon });
+
+    stops.push({
+      id,
+      name: name.replace(/\s{2,}/g, ' ').trim(),
+      stopLetter: raw.stopLetter || undefined,
+      towards: towardsProp || undefined,
+      distanceMetres: dist,
+      coordinates: { lat: raw.lat, lon: raw.lon },
+      modes,
+      lines,
+    });
+  }
+
+  stops.sort((a, b) => a.distanceMetres - b.distanceMetres);
+
+  return {
+    stops: stops.slice(0, 18),
+    fetchedAt: res.fetchedAt,
+  };
+}
+
+/**
+ * Single-roundtrip live stop departure board: stop metadata, 5-state closure health
+ * (with verified replacement bus stop if closed), and live upcoming departures (GET /api/stops/[id]/board).
+ */
+export async function getStopDepartureBoard(
+  stopId: string,
+  env: TflClientEnv = process.env
+): Promise<StopDepartureBoard> {
+  const [details, arrivalsRes] = await Promise.all([
+    getStopDetails(stopId, env),
+    getStopArrivals(stopId, {}, env).catch(() => ({
+      arrivals: [] as TransportArrival[],
+      checkedAt: new Date().toISOString(),
+      isCached: false,
+    })),
+  ]);
+
+  let stop = details.stop;
+
+  // If this is a closed bus stop with a known bus line, attach a verified open replacement stop!
+  if (
+    stop.status?.category === 'reported_closure' &&
+    stop.modes.includes('public-bus') &&
+    stop.lines.length > 0 &&
+    !stop.status.replacementStop
+  ) {
+    const primaryLine = stop.lines[0];
+    try {
+      const seqRes = await fetchTflJson<{
+        stopPointSequences?: Array<{ stopPoint?: SequenceStopCandidate[] }>;
+      }>(
+        `/Line/${encodeURIComponent(primaryLine)}/Route/Sequence/outbound`,
+        CACHE_TTL.ROUTE_SEQUENCE_SECONDS,
+        { env }
+      );
+      const seqStops = (seqRes.data.stopPointSequences || []).flatMap(
+        (seq) => seq.stopPoint || []
+      );
+      const rep = findVerifiedReplacementBusStop({
+        closedStop: stop,
+        lineId: primaryLine,
+        lineName: primaryLine.toUpperCase(),
+        direction: 'outbound',
+        sequenceStops: seqStops,
+        closedStopIds: new Set([normalizeStopId(stop)]),
+      });
+      if (rep) {
+        stop = {
+          ...stop,
+          status: { ...stop.status, replacementStop: rep },
+        };
+      }
+    } catch {
+      // Optional enrichment; keep board responsive
+    }
+  }
+
+  return {
+    stop,
+    arrivals: arrivalsRes.arrivals,
+    disruptions: details.disruptions,
+    checkedAt: arrivalsRes.checkedAt || details.checkedAt,
+    isCached: arrivalsRes.isCached,
   };
 }
 

@@ -5,9 +5,11 @@ import type {
   JourneyPreferences,
   JourneyProgress,
   Location,
+  NearbyStop,
   RerouteReason,
   RerouteResult,
   Stop,
+  StopDepartureBoard,
   StopStatus,
   TransportArrival,
   TransportLine,
@@ -134,6 +136,20 @@ export const waylineApi = {
   getStop(stopId: string, signal?: AbortSignal) {
     return requestJson<{ stop: Stop; disruptions: Disruption[]; checkedAt: string }>(
       `/api/stops/${encodeURIComponent(stopId)}`,
+      { signal }
+    );
+  },
+
+  getNearbyStops(lat: number, lon: number, radius = 420, signal?: AbortSignal) {
+    return requestJson<{ stops: NearbyStop[]; fetchedAt: string }>(
+      `/api/stops/nearby?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&radius=${radius}`,
+      { signal }
+    );
+  },
+
+  getStopBoard(stopId: string, signal?: AbortSignal) {
+    return requestJson<StopDepartureBoard>(
+      `/api/stops/${encodeURIComponent(stopId)}/board`,
       { signal }
     );
   },

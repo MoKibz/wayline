@@ -30,19 +30,25 @@ import uk.wayline.app.data.LocalStore
 import uk.wayline.app.data.PlanOutcome
 import uk.wayline.app.data.TflRepository
 import uk.wayline.app.domain.ActiveTripState
+import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.GeoPoint
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.LineStatusItem
+import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.RecentTripModel
 import uk.wayline.app.domain.RerouteNotice
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedPlaceModel
 import uk.wayline.app.domain.SavedSlot
+import uk.wayline.app.domain.StopBoardModel
 import uk.wayline.app.domain.ThemeMode
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
 import uk.wayline.app.domain.TripPhase
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import uk.wayline.app.service.TripServiceBridge
 import uk.wayline.app.service.WaylineTripService
 
@@ -63,7 +69,9 @@ enum class OverlaySheet {
   NONE,
   ALTERNATIVES,
   LINE_BOARD,
-  SAVED_AND_SETTINGS
+  SAVED_AND_SETTINGS,
+  NEARBY_STOPS,
+  STOP_BOARD
 }
 
 data class WaylineUiState(
@@ -95,6 +103,9 @@ data class WaylineUiState(
   val origin: PlaceItem? = null,
   val destination: PlaceItem? = null,
   val filter: RouteFilter = RouteFilter.FASTEST,
+  val departureMode: DepartureMode = DepartureMode.NOW,
+  val scheduleDate: String? = null,
+  val scheduleTime: String? = null,
   val suggestions: List<PlaceItem> = emptyList(),
   val isSearching: Boolean = false,
   val isPlanning: Boolean = false,
@@ -114,12 +125,31 @@ data class WaylineUiState(
   val showEndTripConfirm: Boolean = false,
   val completedMinutes: Int? = null,
 
-  // Network & persistence
+  // Network, nearby stops, live stop board & persistence
   val lineBoard: List<LineStatusItem> = emptyList(),
   val lineBoardUpdatedAtMs: Long = 0L,
+  val nearbyStops: List<NearbyStopModel> = emptyList(),
+  val isLoadingNearby: Boolean = false,
+  val selectedStopId: String? = null,
+  val selectedStopFallbackName: String = "",
+  val stopBoard: StopBoardModel? = null,
+  val isLoadingStopBoard: Boolean = false,
   val savedPlaces: List<SavedPlaceModel> = emptyList(),
   val recentTrips: List<RecentTripModel> = emptyList()
 ) {
+  val scheduleChipLabel: String
+    get() {
+      if (departureMode == DepartureMode.NOW || scheduleTime.isNullOrBlank()) return "Leave now"
+      val london = ZoneId.of("Europe/London")
+      val today = ZonedDateTime.now(london).toLocalDate().toString()
+      val tomorrow = ZonedDateTime.now(london).toLocalDate().plusDays(1).toString()
+      val dayPrefix = when (scheduleDate) {
+        null, today -> ""
+        tomorrow -> "Tom "
+        else -> "${scheduleDate.takeLast(5)} "
+      }
+      return "${departureMode.shortLabel} $dayPrefix$scheduleTime"
+    }
   val disruptedLinesCount: Int
     get() = lineBoard.count { it.mode != TransportMode.BUS && !it.isGoodService }
 
@@ -157,6 +187,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
   private var monitorJob: Job? = null
   private var networkLoopJob: Job? = null
   private var gpsLoopJob: Job? = null
+  private var stopBoardLoopJob: Job? = null
+  private var lastNearbyAnchor: GeoPoint? = null
   private var listenerRegistered = false
   private var compassRegistered = false
   private var smoothedHeadingDeg: Float? = null
@@ -221,6 +253,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     registerConnectivityMonitor()
     startCompassUpdates()
     refreshLineBoard()
+    refreshNearbyStops(force = true)
     startBackgroundNetworkLoop()
   }
 
@@ -231,6 +264,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     WaylineTripService.stop(getApplication())
     networkLoopJob?.cancel()
     monitorJob?.cancel()
+    stopBoardLoopJob?.cancel()
     runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
     super.onCleared()
   }
@@ -472,6 +506,11 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
     val cur = _state.value
 
+    val prevNearby = lastNearbyAnchor
+    if (cur.isOnline && (prevNearby == null || TransitEngine.haversineMetres(prevNearby, pt) >= 140)) {
+      refreshNearbyStops(force = false)
+    }
+
     if (cur.surface == DockSurface.SEARCH && cur.destination != null && cur.origin != null && !cur.isPlanning && cur.pendingSaveSlot == null && cur.suggestions.isEmpty() && cur.destDisambig.isEmpty() && cur.isOnline) {
       planCurrentRoute()
       return
@@ -593,7 +632,146 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
   fun dismissRerouteNotice() {
     _state.update { s ->
-      s.copy(activeTrip = s.activeTrip?.copy(rerouteBanner = null, rerouteNotice = null))
+      s.copy(
+        activeTrip = s.activeTrip?.copy(
+          previousMutedPath = emptyList(),
+          rerouteBanner = null,
+          rerouteNotice = null
+        )
+      )
+    }
+  }
+
+  fun revertRerouteToPrevious() {
+    val trip = _state.value.activeTrip ?: return
+    val prevJourney = trip.rerouteNotice?.previousJourney
+    if (prevJourney == null) {
+      dismissRerouteNotice()
+      return
+    }
+    val restored = trip.copy(
+      journey = prevJourney,
+      previousMutedPath = emptyList(),
+      rerouteBanner = null,
+      rerouteNotice = null
+    )
+    _state.update {
+      it.copy(
+        recommended = prevJourney,
+        activeTrip = restored
+      )
+    }
+    syncTripNotification(restored)
+  }
+
+  fun setSchedule(mode: DepartureMode, date: String? = null, time: String? = null) {
+    val london = ZoneId.of("Europe/London")
+    val defZdt = ZonedDateTime.now(london).plusMinutes(15)
+    val nextDate = if (mode == DepartureMode.NOW) null else (date ?: _state.value.scheduleDate ?: defZdt.toLocalDate().toString())
+    val nextTime = if (mode == DepartureMode.NOW) null else (time ?: _state.value.scheduleTime ?: defZdt.format(DateTimeFormatter.ofPattern("HH:mm")))
+    _state.update {
+      it.copy(
+        departureMode = mode,
+        scheduleDate = nextDate,
+        scheduleTime = nextTime
+      )
+    }
+    if (_state.value.surface == DockSurface.PREVIEW && _state.value.origin != null && _state.value.destination != null) {
+      planCurrentRoute()
+    }
+  }
+
+  fun refreshNearbyStops(force: Boolean = false) {
+    if (!_state.value.isOnline) return
+    val anchor = _state.value.liveGps?.takeIf { !_state.value.gpsOutsideLondon }
+      ?: GeoPoint(51.5154, -0.1310)
+    if (!force && lastNearbyAnchor != null && TransitEngine.haversineMetres(lastNearbyAnchor!!, anchor) < 120 && _state.value.nearbyStops.isNotEmpty()) {
+      return
+    }
+    lastNearbyAnchor = anchor
+    viewModelScope.launch {
+      _state.update { it.copy(isLoadingNearby = true) }
+      val res = repo.fetchNearbyStopsResult(anchor.lat, anchor.lon, radius = 450)
+      _state.update {
+        it.copy(
+          nearbyStops = res.getOrDefault(it.nearbyStops),
+          isLoadingNearby = false
+        )
+      }
+    }
+  }
+
+  fun openStopBoard(stopId: String, fallbackName: String? = null) {
+    if (stopId.isBlank()) return
+    _state.update {
+      it.copy(
+        overlay = OverlaySheet.STOP_BOARD,
+        selectedStopId = stopId,
+        selectedStopFallbackName = fallbackName.orEmpty(),
+        stopBoard = if (it.selectedStopId == stopId) it.stopBoard else null,
+        isLoadingStopBoard = true
+      )
+    }
+    refreshSelectedStopBoard(startLoop = true)
+  }
+
+  fun refreshSelectedStopBoard(startLoop: Boolean = false) {
+    val stopId = _state.value.selectedStopId ?: return
+    if (!_state.value.isOnline) {
+      _state.update { it.copy(isLoadingStopBoard = false) }
+      return
+    }
+    if (startLoop) {
+      stopBoardLoopJob?.cancel()
+      stopBoardLoopJob = viewModelScope.launch {
+        while (isActive && _state.value.overlay == OverlaySheet.STOP_BOARD && _state.value.selectedStopId == stopId) {
+          val res = repo.fetchStopBoardResult(stopId)
+          _state.update { s ->
+            if (s.selectedStopId != stopId) s
+            else s.copy(
+              stopBoard = res.getOrNull() ?: s.stopBoard,
+              isLoadingStopBoard = false
+            )
+          }
+          delay(15_000L)
+        }
+      }
+    } else {
+      viewModelScope.launch {
+        _state.update { it.copy(isLoadingStopBoard = true) }
+        val res = repo.fetchStopBoardResult(stopId)
+        _state.update { s ->
+          if (s.selectedStopId != stopId) s
+          else s.copy(
+            stopBoard = res.getOrNull() ?: s.stopBoard,
+            isLoadingStopBoard = false
+          )
+        }
+      }
+    }
+  }
+
+  fun routeToStopFromBoard(board: StopBoardModel) {
+    val target = PlaceItem(
+      id = board.stopId,
+      name = board.name,
+      stopLetter = board.stopLetter,
+      modes = board.modes,
+      point = board.point
+    )
+    stopBoardLoopJob?.cancel()
+    _state.update {
+      it.copy(
+        overlay = OverlaySheet.NONE,
+        destination = target,
+        destinationText = target.name,
+        suggestions = emptyList()
+      )
+    }
+    if (_state.value.origin != null) {
+      planCurrentRoute()
+    } else {
+      openSearch(SearchField.ORIGIN)
     }
   }
 
@@ -627,10 +805,12 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
   fun openOverlay(sheet: OverlaySheet) {
     if (sheet == OverlaySheet.LINE_BOARD) refreshLineBoard()
+    if (sheet == OverlaySheet.NEARBY_STOPS) refreshNearbyStops(force = true)
     _state.update { it.copy(overlay = sheet) }
   }
 
   fun closeOverlay() {
+    stopBoardLoopJob?.cancel()
     _state.update { it.copy(overlay = OverlaySheet.NONE) }
   }
 
@@ -906,7 +1086,10 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     planJob?.cancel()
     planJob = viewModelScope.launch {
       _state.update { it.copy(isPlanning = true, errorToast = null, suggestions = emptyList()) }
-      when (val res = repo.planJourney(orig, dest, filt)) {
+      val depMode = _state.value.departureMode
+      val sDate = _state.value.scheduleDate
+      val sTime = _state.value.scheduleTime
+      when (val res = repo.planJourney(orig, dest, filt, depMode, sDate, sTime)) {
         is PlanOutcome.Success -> {
           val updatedRecents = store.recordTrip(
             RecentTripModel(
@@ -1223,7 +1406,10 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
             isFailure = false,
             headline = "$reasonPrefix · via $viaLabel",
             detail = "${candidate.durationMinutes} min · ${candidate.tag}",
-            timeDelta = diffStr
+            timeDelta = diffStr,
+            previousJourney = trip.journey,
+            replacementJourney = candidate,
+            wasBlocking = trip.journey.isBlocked
           ),
           liveArrivals = emptyList(),
           liveGps = pt,
@@ -1309,7 +1495,10 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
               isFailure = false,
               headline = "Route changed · via $viaLabel",
               detail = reasonText,
-              timeDelta = diffTag
+              timeDelta = diffTag,
+              previousJourney = trip.journey,
+              replacementJourney = candidate,
+              wasBlocking = trip.journey.isBlocked
             ),
             liveArrivals = emptyList(),
             offRouteStrikes = 0,
