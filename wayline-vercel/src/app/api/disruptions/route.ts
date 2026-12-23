@@ -1,9 +1,9 @@
-import { apiSuccess, enforceApiRateLimit, handleApiError } from '@/server/api-response';
+import { apiSuccess, enforceApiRateLimitAsync, handleApiError } from '@/server/api-response';
 import { getNetworkStatusAndDisruptions } from '@/server/journey-service';
 import { DisruptionsQuerySchema } from '@/server/validation';
 
 export async function GET(request: Request) {
-  const rateLimited = enforceApiRateLimit(request);
+  const rateLimited = await enforceApiRateLimitAsync(request);
   if (rateLimited) return rateLimited;
 
   try {
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
       mode: searchParams.get('mode') || undefined,
     });
     const result = await getNetworkStatusAndDisruptions(mode);
-    return apiSuccess(result);
+    return apiSuccess(result, 200, { sMaxAge: 35, staleWhileRevalidate: 60 });
   } catch (error) {
     return handleApiError(error);
   }

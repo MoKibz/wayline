@@ -48,7 +48,6 @@ export function checkRateLimit(request: Request, env = process.env): RateLimitCh
 
   bucket.timestamps.push(now);
 
-  // Periodic map pruning so memory stays bounded
   if (buckets.size > 1500) {
     for (const [k, b] of buckets.entries()) {
       if (b.timestamps.every((t) => now - t >= WINDOW_MS)) {
@@ -62,6 +61,60 @@ export function checkRateLimit(request: Request, env = process.env): RateLimitCh
     remaining: Math.max(0, maxPerMinute - bucket.timestamps.length),
     retryAfterSeconds: 0,
   };
+}
+
+/**
+ * Distributed fixed-window rate limiter backed by Upstash Redis REST when configured,
+ * transparently falling back to local per-instance token bucket when unset or unreachable.
+ */
+export async function checkRateLimitDistributed(
+  request: Request,
+  env = process.env
+): Promise<RateLimitCheck> {
+  const url = env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/+$/, '');
+  const token = env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token || env.VITEST === 'true' || env.NODE_ENV === 'test') {
+    return checkRateLimit(request, env);
+  }
+
+  const configured = Number(env.WAYLINE_RATE_LIMIT_PER_MIN);
+  const maxPerMinute = Number.isFinite(configured) && configured > 0 ? configured : 120;
+  const minuteBucket = Math.floor(Date.now() / WINDOW_MS);
+  const redisKey = `wl:rl:${getClientKey(request)}:${minuteBucket}`;
+
+  try {
+    const res = await fetch(`${url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', redisKey],
+        ['EXPIRE', redisKey, 65],
+      ]),
+      signal: AbortSignal.timeout(600),
+    });
+    if (!res.ok) return checkRateLimit(request, env);
+    const data = (await res.json()) as Array<{ result?: number }>;
+    const count = Number(data?.[0]?.result ?? 0);
+    if (!Number.isFinite(count) || count <= 0) return checkRateLimit(request, env);
+
+    if (count > maxPerMinute) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(((minuteBucket + 1) * WINDOW_MS - Date.now()) / 1000)
+      );
+      return { allowed: false, remaining: 0, retryAfterSeconds };
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxPerMinute - count),
+      retryAfterSeconds: 0,
+    };
+  } catch {
+    return checkRateLimit(request, env);
+  }
 }
 
 export function resetRateLimiter(): void {

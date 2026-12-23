@@ -1,4 +1,4 @@
-import { apiSuccess, enforceApiRateLimit, handleApiError } from '@/server/api-response';
+import { apiSuccess, enforceApiRateLimitAsync, handleApiError } from '@/server/api-response';
 import { getStopArrivals } from '@/server/journey-service';
 import { ArrivalsQuerySchema, StopIdSchema } from '@/server/validation';
 
@@ -6,7 +6,7 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const rateLimited = enforceApiRateLimit(request);
+  const rateLimited = await enforceApiRateLimitAsync(request);
   if (rateLimited) return rateLimited;
 
   try {
@@ -19,7 +19,7 @@ export async function GET(
       direction: rawDir === 'inbound' || rawDir === 'outbound' ? rawDir : undefined,
     });
     const result = await getStopArrivals(validId, filter);
-    return apiSuccess(result);
+    return apiSuccess(result, 200, { sMaxAge: 12, staleWhileRevalidate: 15 });
   } catch (error) {
     return handleApiError(error);
   }

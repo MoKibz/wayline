@@ -1,9 +1,9 @@
-import { apiSuccess, enforceApiRateLimit, handleApiError } from '@/server/api-response';
+import { apiSuccess, enforceApiRateLimitAsync, handleApiError } from '@/server/api-response';
 import { searchPlaces } from '@/server/journey-service';
 import { PlaceSearchQuerySchema } from '@/server/validation';
 
 export async function GET(request: Request) {
-  const rateLimited = enforceApiRateLimit(request);
+  const rateLimited = await enforceApiRateLimitAsync(request);
   if (rateLimited) return rateLimited;
 
   try {
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
     }
     const { q } = PlaceSearchQuerySchema.parse({ q: rawQ });
     const result = await searchPlaces(q);
-    return apiSuccess(result);
+    return apiSuccess(result, 200, { sMaxAge: 120, staleWhileRevalidate: 240 });
   } catch (error) {
     return handleApiError(error);
   }

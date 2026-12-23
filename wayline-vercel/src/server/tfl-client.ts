@@ -74,14 +74,18 @@ export async function fetchTflJson<T>(
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        response = await fetch(url.toString(), {
+        const fetchInit: RequestInit & { next?: { revalidate: number } } = {
           method: 'GET',
           headers: {
             Accept: 'application/json',
-            'User-Agent': 'WaylineLondonTransit/1.0',
+            'User-Agent': 'WaylineLondonTransit/2.0',
           },
           signal: controller.signal,
-        });
+        };
+        if (ttlSeconds > 0 && process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+          fetchInit.next = { revalidate: ttlSeconds };
+        }
+        response = await fetch(url.toString(), fetchInit);
       } catch (err) {
         lastError = err;
         const isAbort =

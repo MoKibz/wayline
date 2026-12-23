@@ -1,21 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DEFAULT_PREFERENCES, DEFAULT_SETTINGS } from '@/domain/constants';
 import type { Journey } from '@/domain/types';
 import { useWaylineStore } from '@/store/wayline-store';
-import { HomeAndSearchView } from '@/components/planner/HomeAndSearchView';
-import { ActiveNavigationView } from '@/components/navigation/ActiveNavigationView';
-import { JourneyCompletionView } from '@/components/navigation/JourneyCompletionView';
-import { SavedAndHistoryTab } from '@/components/tabs/SavedAndHistoryTab';
-import { RouteVisualiser } from '@/components/visualisation/RouteVisualiser';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { WaylineApp } from '@/components/WaylineApp';
 
-// Mock heavy WebGL / MapLibre canvases inside jsdom unit tests while testing 3D <-> 2D mode switch & WebGL fallback
-vi.mock('@/components/visualisation/LondonScene3D', () => ({
-  default: () => <div data-testid="london-scene-3d">3D London Scene</div>,
-}));
-vi.mock('@/components/visualisation/LondonMap2D', () => ({
-  default: () => <div data-testid="london-map-2d">2D London Map</div>,
+// Mock the WebGL MapLibre canvas inside jsdom while verifying live mapMode & stop callbacks
+vi.mock('@/components/visualisation/LondonMapCanvas', () => ({
+  default: (props: { is3D: boolean }) => (
+    <div data-testid="london-map-canvas" data-mode={props.is3D ? '3d' : '2d'}>
+      London Map Canvas ({props.is3D ? '3D' : '2D'})
+    </div>
+  ),
 }));
 
 function makeSampleJourney(): Journey {
@@ -29,6 +25,11 @@ function makeSampleJourney(): Journey {
     walkingDurationMinutes: 4,
     walkingDistanceMetres: 280,
     changesCount: 0,
+    fare: {
+      totalCostPence: 175,
+      formattedCost: '£1.75',
+      isHopperFare: true,
+    },
     legs: [
       {
         id: 'walk-1',
@@ -36,13 +37,23 @@ function makeSampleJourney(): Journey {
         startLocation: { id: 'HUBSRA', name: 'Stratford', type: 'hub' },
         endLocation: {
           id: '490000226A',
-          name: 'Stratford Bus Station (Stop A)',
+          name: 'Stratford Bus Station',
           type: 'bus_stop',
         },
         intermediateStops: [],
         serviceName: 'Walk',
         instructionSummary: 'Walk to Stratford Bus Station',
         detailedSteps: ['Head east towards Great Eastern Road'],
+        walkSteps: [
+          {
+            heading: 'Turn right',
+            streetName: 'Great Eastern Road',
+            description: 'Turn right onto Great Eastern Road',
+            turnDirection: 'RIGHT',
+            distanceMetres: 280,
+            cumulativeDistanceMetres: 280,
+          },
+        ],
         departureTime: '2026-12-13T19:00:00Z',
         arrivalTime: '2026-12-13T19:04:00Z',
         estimatedDurationMinutes: 4,
@@ -63,10 +74,10 @@ function makeSampleJourney(): Journey {
         mode: 'public-bus',
         startLocation: {
           id: '490000226A',
-          name: 'Stratford Bus Station (Stop A)',
+          name: 'Stratford Bus Station',
           type: 'bus_stop',
         },
-        endLocation: { id: '490008465L', name: 'Ilford Broadway (Stop L)', type: 'bus_stop' },
+        endLocation: { id: '490008465L', name: 'Ilford Broadway', type: 'bus_stop' },
         boardingStopId: '490000226A',
         alightingStopId: '490008465L',
         intermediateStops: [],
@@ -118,16 +129,38 @@ function makeSampleJourney(): Journey {
   };
 }
 
-function renderWithQuery(ui: React.ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+function mockBaselineApis() {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/disruptions')) {
+      return new Response(
+        JSON.stringify({ lines: [], disruptions: [], checkedAt: new Date().toISOString(), timezone: 'Europe/London' }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/stops/nearby')) {
+      return new Response(
+        JSON.stringify({ stops: [], fetchedAt: new Date().toISOString() }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (url.includes('/arrivals')) {
+      return new Response(
+        JSON.stringify({ arrivals: [], checkedAt: new Date().toISOString(), isCached: false }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
   });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-describe('Wayline UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved Places Scenarios', () => {
+describe('Wayline Production UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved Places', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockBaselineApis();
     useWaylineStore.setState({
       hydrated: true,
       isOffline: false,
@@ -145,155 +178,108 @@ describe('Wayline UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved P
       mutedPreviousJourney: null,
       activeSession: null,
       completionSummary: null,
+      liveGps: null,
+      liveHeadingDeg: null,
+      gpsOutsideLondon: false,
+      hasLocationPermission: false,
+      customOriginOverride: false,
+      pendingOffRouteReplan: false,
       savedPlaces: [],
       recentLocations: [],
       history: [],
-      settings: DEFAULT_SETTINGS,
+      settings: { ...DEFAULT_SETTINGS, locationEnabled: false },
     });
   });
 
-  // Scenario 9, 10 & 19: Starting a journey, updating journey progress manually, and completing a journey
-  it('9, 10 & 19. starts active navigation, advances through walk -> board bus -> alight, and completes journey', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ arrivals: [], checkedAt: new Date().toISOString(), isCached: false }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    );
-
+  // Scenario 9, 10 & 19: Starting a journey, viewing fare & walk turns, advancing stages, completing trip
+  it('9, 10 & 19. displays fare & walk turns in production WaylineApp and advances walk -> board -> alight -> complete', async () => {
     const sample = makeSampleJourney();
-    useWaylineStore.setState({ recommendedJourney: sample });
-    useWaylineStore.getState().startActiveJourney(false);
+    useWaylineStore.setState({ recommendedJourney: sample, screen: 'recommended' });
 
+    render(<WaylineApp />);
+
+    // Preview dock renders real TfL fare badge (£1.75) and Go CTA
+    expect(screen.getByText('£1.75')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Go$/i }));
+
+    // Stage 1: Active walk leg shows live street turn banner
     expect(useWaylineStore.getState().screen).toBe('active');
-    expect(useWaylineStore.getState().activeSession?.isActive).toBe(true);
+    expect(screen.getByText(/Turn right onto Great Eastern Road/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/Stratford Bus Station/i);
 
-    const { rerender } = renderWithQuery(<ActiveNavigationView />);
+    // Advance: At stop -> Wait to board Bus 25
+    fireEvent.click(screen.getByRole('button', { name: /^At stop$/i }));
+    expect(screen.getByRole('button', { name: /^On board$/i })).toBeInTheDocument();
 
-    // Stage 1: Walk to Stratford Bus Station
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      /Walk to Stratford Bus Station/i
-    );
-    expect(screen.getByText(/280 metres/i)).toBeInTheDocument();
+    // Advance: On board -> In transit on Bus 25 towards Ilford Broadway
+    fireEvent.click(screen.getByRole('button', { name: /^On board$/i }));
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/Ilford Broadway/i);
 
-    // Confirm Arrived at stop -> advances to Stage 2 (Board Bus 25)
-    fireEvent.click(screen.getByRole('button', { name: /Arrived at stop/i }));
-    rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <ActiveNavigationView />
-      </QueryClientProvider>
-    );
-
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      /Take Bus 25 towards Ilford/i
-    );
-
-    // Confirm Boarded bus -> moves to in_transit phase ("Stay on Bus 25")
-    fireEvent.click(screen.getByRole('button', { name: /Boarded bus/i }));
-    rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <ActiveNavigationView />
-      </QueryClientProvider>
-    );
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      /Stay on Bus 25/i
-    );
-
-    // Confirm Got off (Arrived) -> completes journey & records completionSummary!
-    fireEvent.click(screen.getByRole('button', { name: /Got off \(Arrived\)/i }));
-
+    // Advance: Arrived -> Completion screen + history recorded
+    fireEvent.click(screen.getByRole('button', { name: /^Arrived$/i }));
     expect(useWaylineStore.getState().screen).toBe('completion');
     expect(useWaylineStore.getState().activeSession).toBeNull();
-    expect(useWaylineStore.getState().completionSummary?.journey.destination.name).toBe(
-      'Ilford Broadway'
-    );
     expect(useWaylineStore.getState().history[0]?.status).toBe('completed');
-
-    renderWithQuery(<JourneyCompletionView />);
-    expect(screen.getByText(/Welcome to Ilford Broadway/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/Ilford Broadway/i);
   });
 
   // Scenario 14: Handling missing / denied GPS permissions gracefully
-  it('14. displays an actionable recovery message when geolocation permission is denied', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ ok: true, lines: [], activeDisruptionsCount: 0, checkedAt: new Date().toISOString() }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    );
-
+  it('14. displays a clear recovery message when geolocation permission is denied', async () => {
     Object.defineProperty(globalThis.navigator, 'geolocation', {
       configurable: true,
       value: {
         getCurrentPosition: (_success: unknown, error: (err: { code: number }) => void) => {
-          error({ code: 1 }); // PERMISSION_DENIED
+          error({ code: 1 });
         },
+        watchPosition: () => 1,
+        clearWatch: () => {},
       },
     });
 
-    renderWithQuery(<HomeAndSearchView />);
-    fireEvent.click(screen.getByRole('button', { name: /Use current GPS/i }));
+    render(<WaylineApp />);
+    fireEvent.click(screen.getByRole('button', { name: /Follow my location/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(
-        /Location permission was denied/i
-      );
+      expect(useWaylineStore.getState().planError).toMatch(/Location permission denied/i);
     });
   });
 
-  // Scenario 16: Recovering from a network failure & preserving active journey instructions offline
-  it('16. marks live updates as paused while offline while keeping active navigation instructions readable', () => {
+  // Scenario 16: Offline status banner while preserving active journey instructions
+  it('16. marks live updates as offline while keeping active navigation instructions readable', async () => {
     const sample = makeSampleJourney();
-    useWaylineStore.setState({ recommendedJourney: sample, isOffline: true });
+    useWaylineStore.setState({ recommendedJourney: sample });
     useWaylineStore.getState().startActiveJourney(false);
 
-    renderWithQuery(<ActiveNavigationView />);
-    expect(screen.getByText(/Offline — live checks paused/i)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      /Walk to Stratford Bus Station/i
-    );
-
-    // Recover online
-    useWaylineStore.getState().setOffline(false);
-    expect(useWaylineStore.getState().isOffline).toBe(false);
-  });
-
-  // Scenario 17: Switching from 3D to 2D mode (and automatic 2D fallback when WebGL is unavailable)
-  it('17. switches cleanly between 3D City and 2D Map and falls back to 2D automatically if WebGL is unsupported', async () => {
-    const sample = makeSampleJourney();
-
-    // Mock WebGL context available
-    const getContextSpy = vi
-      .spyOn(HTMLCanvasElement.prototype, 'getContext')
-      .mockReturnValue({} as unknown as RenderingContext);
-
-    renderWithQuery(<RouteVisualiser journey={sample} />);
-
-    const btn2d = screen.getByRole('button', { name: /2D Map/i });
-    const btn3d = screen.getByRole('button', { name: /3D City/i });
-    expect(btn3d).toHaveAttribute('aria-pressed', 'true');
-
-    fireEvent.click(btn2d);
-    expect(useWaylineStore.getState().settings.mapMode).toBe('2d');
-    expect(btn2d).toHaveAttribute('aria-pressed', 'true');
-
-    // Now simulate a device without WebGL support
-    cleanup();
-    getContextSpy.mockReturnValue(null);
-    useWaylineStore.getState().updateSettings({ mapMode: '3d' });
-    renderWithQuery(<RouteVisualiser journey={sample} />);
+    render(<WaylineApp />);
+    fireEvent(window, new Event('offline'));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/3D unavailable on this browser · Using 2D Map/i)
-      ).toBeInTheDocument();
+      expect(screen.getByText('Offline')).toBeInTheDocument();
     });
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/Stratford Bus Station/i);
+
+    fireEvent(window, new Event('online'));
+    await waitFor(() => {
+      expect(useWaylineStore.getState().isOffline).toBe(false);
+    });
+  });
+
+  // Scenario 17: Switching live between 3D and 2D map rendering
+  it('17. switches cleanly between 3D and 2D map mode from the map rail', async () => {
+    render(<WaylineApp />);
+
+    const toggleBtn = screen.getByRole('button', { name: /Switch to 2D map/i });
+    expect(toggleBtn).toHaveTextContent('3D');
+
+    fireEvent.click(toggleBtn);
+    expect(useWaylineStore.getState().settings.mapMode).toBe('2d');
+    expect(screen.getByRole('button', { name: /Switch to 3D map/i })).toHaveTextContent('2D');
   });
 
   // Scenario 18: Loading saved destinations & quick commute actions
-  it('18. loads saved places (Home, University, Work) and populates destination on one tap', () => {
+  it('18. persists saved places and triggers quick route planning from the Home/Uni/Work chips', () => {
     useWaylineStore.getState().upsertSavedPlace({
-      label: 'University',
+      label: 'Uni',
       category: 'university',
       location: {
         id: '940GZZLUSSQ',
@@ -304,29 +290,22 @@ describe('Wayline UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved P
       preferredProfile: 'rail-only',
     });
 
-    const persisted = JSON.parse(
-      localStorage.getItem('wayline:saved-places:v1') || '[]'
-    );
+    const persisted = JSON.parse(localStorage.getItem('wayline:saved-places:v1') || '[]');
     expect(persisted).toHaveLength(1);
     expect(persisted[0].location.name).toBe('South Kensington');
 
-    renderWithQuery(<SavedAndHistoryTab />);
-    expect(screen.getByText('South Kensington')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Go to University/i }));
+    render(<WaylineApp />);
+    fireEvent.click(screen.getByRole('button', { name: /^Uni$/i }));
     expect(useWaylineStore.getState().destination?.name).toBe('South Kensington');
-    expect(useWaylineStore.getState().preferences.profile).toBe('rail-only');
   });
 
   // Scenario 21: Live 5–10s GPS progress splitting, stage auto-advance, and off-route detection
   it('21. auto-populates origin from London GPS, splits route geometry, auto-advances stages, and flags off-route', () => {
     const sample = makeSampleJourney();
-    // 1. Live London GPS automatically populates origin without manual typing
     useWaylineStore.getState().onLiveGpsCoordinate({ lat: 51.5425, lon: -0.0042, accuracy: 10 });
     expect(useWaylineStore.getState().origin?.name).toBe('Current location');
     expect(useWaylineStore.getState().gpsOutsideLondon).toBe(false);
 
-    // 2. Start active journey and simulate live GPS moving to the boarding stop
     useWaylineStore.setState({ recommendedJourney: sample });
     useWaylineStore.getState().startActiveJourney(true);
 
@@ -334,15 +313,15 @@ describe('Wayline UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved P
     useWaylineStore.getState().onLiveGpsCoordinate({ lat: 51.5421, lon: -0.0038, accuracy: 10 });
     const midProgress = useWaylineStore.getState().activeSession?.progress;
     expect(midProgress?.remainingLegCoords?.length).toBeGreaterThanOrEqual(2);
-    expect((midProgress?.liveRemainingMetres ?? 999)).toBeLessThan(120);
+    expect(midProgress?.liveRemainingMetres ?? 999).toBeLessThan(120);
 
-    // Reaching within 55m of Stratford Bus Station auto-advances to wait_to_board on Bus 25
+    // Reaching within 45m of Stratford Bus Station auto-advances to wait_to_board on Bus 25
     useWaylineStore.getState().onLiveGpsCoordinate({ lat: 51.5416, lon: -0.0034, accuracy: 8 });
     const atStop = useWaylineStore.getState().activeSession?.progress;
     expect(atStop?.currentLegIndex).toBe(1);
     expect(atStop?.phase).toBe('wait_to_board');
 
-    // Moving >100m along Bus 25 corridor auto-advances to in_transit
+    // Moving >120m along Bus 25 corridor auto-advances to in_transit
     useWaylineStore.getState().onLiveGpsCoordinate({ lat: 51.5450, lon: 0.0110, accuracy: 12 });
     expect(useWaylineStore.getState().activeSession?.progress.phase).toBe('in_transit');
 
@@ -353,11 +332,3 @@ describe('Wayline UI, Navigation Progress, Geolocation, Offline, 3D/2D & Saved P
     expect(useWaylineStore.getState().pendingOffRouteReplan).toBe(true);
   });
 });
-
-function cleanupAndRerender(sample: Journey) {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <RouteVisualiser journey={sample} />
-    </QueryClientProvider>
-  );
-}

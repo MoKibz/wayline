@@ -16,7 +16,6 @@ import {
   ChevronUp,
   Clock,
   Crosshair,
-  Download,
   Footprints,
   GraduationCap,
   HelpCircle,
@@ -31,7 +30,6 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
-  Trash2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -41,7 +39,6 @@ import { resolveReplanOrigin } from '@/domain/rerouting';
 import type {
   Journey,
   Location,
-  NearbyStop,
   PreferenceProfile,
   SavedPlaceCategory,
   TransportMode,
@@ -61,6 +58,21 @@ import {
   ProportionalJourneyBar,
   VerticalTubeSpine,
 } from '@/components/common/VisualTransitAtoms';
+import {
+  formatScheduleChipLabel,
+  getLondonDateTimeStrings,
+  SchedulePickerPanel,
+} from '@/components/docks/SchedulePickerPanel';
+import { AlternativeRoutesDialog } from '@/components/modals/AlternativeRoutesDialog';
+import {
+  LondonStatusDialog,
+  type StatusBoardItem,
+} from '@/components/modals/LondonStatusDialog';
+import {
+  NearbyStopsDialog,
+  StopDepartureBoardDialog,
+} from '@/components/modals/NearbyAndStopBoardDialogs';
+import { SettingsAndSavedDialog } from '@/components/modals/SettingsAndSavedDialog';
 import { ActiveJourneyMonitor } from '@/components/navigation/ActiveJourneyMonitor';
 
 const LondonMapCanvas = dynamic(
@@ -74,47 +86,6 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 type OverlayModal = 'none' | 'alternatives' | 'status' | 'settings' | 'nearby' | 'stop-board';
-type StatusTab = 'all' | 'disrupted' | 'tube' | 'rail' | 'bus';
-
-function getLondonDateTimeStrings(offsetMinutes = 0): { date: string; time: string } {
-  const target = new Date(Date.now() + offsetMinutes * 60_000);
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/London',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(target);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
-  return {
-    date: `${get('year')}-${get('month')}-${get('day')}`,
-    time: `${get('hour')}:${get('minute')}`,
-  };
-}
-
-function getTomorrowLondonDate(): string {
-  return getLondonDateTimeStrings(24 * 60).date;
-}
-
-function formatScheduleChipLabel(prefs: {
-  departureMode: 'now' | 'depart-at' | 'arrive-by';
-  date?: string;
-  time?: string;
-}): string {
-  if (prefs.departureMode === 'now' || !prefs.time) return 'Leave now';
-  const today = getLondonDateTimeStrings(0).date;
-  const tomorrow = getTomorrowLondonDate();
-  const dayPrefix =
-    !prefs.date || prefs.date === today
-      ? ''
-      : prefs.date === tomorrow
-        ? 'Tom '
-        : `${prefs.date.slice(5)} `;
-  const verb = prefs.departureMode === 'arrive-by' ? 'Arrive' : 'Depart';
-  return `${verb} ${dayPrefix}${prefs.time}`;
-}
 
 const PROFILE_FILTERS: Array<{ id: PreferenceProfile; label: string }> = [
   { id: 'fastest', label: 'Fastest' },
@@ -210,12 +181,9 @@ function WaylineWorkspace() {
 
   // Local UI interaction state
   const [overlay, setOverlay] = useState<OverlayModal>('none');
-  const [statusTab, setStatusTab] = useState<StatusTab>('all');
-  const [expandedStatusId, setExpandedStatusId] = useState<string | null>(null);
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [selectedStopFallbackName, setSelectedStopFallbackName] = useState<string>('');
-  const [stopBoardLineFilter, setStopBoardLineFilter] = useState<string>('all');
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [pendingSaveCategory, setPendingSaveCategory] = useState<SavedPlaceCategory | null>(null);
   const [editingOrigin, setEditingOrigin] = useState(false);
@@ -362,7 +330,6 @@ function WaylineWorkspace() {
   const openStopBoard = useCallback((stopId: string, fallbackName?: string) => {
     setSelectedStopId(stopId);
     setSelectedStopFallbackName(fallbackName || '');
-    setStopBoardLineFilter('all');
     setOverlay('stop-board');
   }, []);
 
@@ -659,8 +626,8 @@ function WaylineWorkspace() {
       });
       if (res.reroute) {
         applyRerouteResult(res.reroute);
-        acceptRerouteAndContinue();
         if (res.reroute.recoveryFailed) {
+          acceptRerouteAndContinue();
           setManualRerouteError(res.reroute.explanation);
         }
       }
@@ -743,23 +710,6 @@ function WaylineWorkspace() {
     () => statusItems.filter((i) => i.mode !== 'public-bus' && !i.isGood).length,
     [statusItems]
   );
-
-  const filteredStatusItems = useMemo(() => {
-    switch (statusTab) {
-      case 'disrupted':
-        return statusItems.filter((i) => !i.isGood);
-      case 'tube':
-        return statusItems.filter((i) => i.mode === 'tube');
-      case 'rail':
-        return statusItems.filter((i) =>
-          ['elizabeth-line', 'overground', 'dlr', 'tram', 'train'].includes(i.mode)
-        );
-      case 'bus':
-        return statusItems.filter((i) => i.mode === 'public-bus');
-      default:
-        return statusItems;
-    }
-  }, [statusItems, statusTab]);
 
   const displayedJourney =
     activeSession?.isActive
@@ -1378,98 +1328,11 @@ function WaylineWorkspace() {
 
                   {/* Compact Depart at / Arrive by Schedule Picker (native OS date/time inputs) */}
                   {showSchedulePicker && (
-                    <div className="flex flex-col gap-2 rounded-2xl border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] p-2.5">
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(
-                          [
-                            ['now', 'Leave now'],
-                            ['depart-at', 'Depart at'],
-                            ['arrive-by', 'Arrive by'],
-                          ] as const
-                        ).map(([mode, label]) => {
-                          const active = preferences.departureMode === mode;
-                          return (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => {
-                                if (mode === 'now') {
-                                  updatePreferences({ departureMode: 'now' });
-                                  setShowSchedulePicker(false);
-                                } else {
-                                  const def = getLondonDateTimeStrings(15);
-                                  updatePreferences({
-                                    departureMode: mode,
-                                    date: preferences.date || def.date,
-                                    time: preferences.time || def.time,
-                                  });
-                                }
-                              }}
-                              className="h-8 rounded-xl text-[11px] font-bold transition-colors"
-                              style={{
-                                backgroundColor: active
-                                  ? 'var(--wl-action-bg)'
-                                  : 'var(--wl-surface)',
-                                color: active ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                              }}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {preferences.departureMode !== 'now' && (
-                        <>
-                          <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-                            {(
-                              [
-                                { label: '+15m', apply: () => getLondonDateTimeStrings(15) },
-                                { label: '+30m', apply: () => getLondonDateTimeStrings(30) },
-                                { label: '+1h', apply: () => getLondonDateTimeStrings(60) },
-                                {
-                                  label: 'Tom 08:30',
-                                  apply: () => ({ date: getTomorrowLondonDate(), time: '08:30' }),
-                                },
-                              ] as const
-                            ).map((preset) => (
-                              <button
-                                key={preset.label}
-                                type="button"
-                                onClick={() => {
-                                  const next = preset.apply();
-                                  updatePreferences({ date: next.date, time: next.time });
-                                }}
-                                className="h-7 shrink-0 rounded-lg bg-[var(--wl-surface)] px-2.5 text-[11px] font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-[var(--wl-muted)]">
-                              <span>Date (London)</span>
-                              <input
-                                type="date"
-                                value={preferences.date || getLondonDateTimeStrings(0).date}
-                                onChange={(e) => updatePreferences({ date: e.target.value })}
-                                className="h-9 rounded-xl border border-[var(--wl-border)] bg-[var(--wl-surface)] px-2.5 text-xs font-semibold text-[var(--wl-text)]"
-                              />
-                            </label>
-                            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-[var(--wl-muted)]">
-                              <span>Time</span>
-                              <input
-                                type="time"
-                                value={preferences.time || getLondonDateTimeStrings(15).time}
-                                onChange={(e) => updatePreferences({ time: e.target.value })}
-                                className="h-9 rounded-xl border border-[var(--wl-border)] bg-[var(--wl-surface)] px-2.5 text-xs font-semibold text-[var(--wl-text)]"
-                              />
-                            </label>
-                          </div>
-                        </>
-                      )}
-                    </div>
+                    <SchedulePickerPanel
+                      preferences={preferences}
+                      onUpdate={updatePreferences}
+                      onClose={() => setShowSchedulePicker(false)}
+                    />
                   )}
                 </div>
               )}
@@ -2177,451 +2040,57 @@ function WaylineWorkspace() {
         </div>
       </main>
 
-      {/* 5. FULL-EXPANSION NATIVE <dialog> MODAL SHEETS */}
-      {/* OVERLAY 1: ALTERNATIVE ROUTES */}
-      <NativeModalDialog
+      {/* 5. MODULAR NATIVE <dialog> SHEETS */}
+      <AlternativeRoutesDialog
         open={overlay === 'alternatives'}
+        alternatives={alternativeJourneys}
+        onSelect={selectAlternativeJourney}
         onClose={() => setOverlay('none')}
-        title="Alternative routes"
-      >
-        <div className="flex flex-col gap-3">
-          {alternativeJourneys.map((alt) => (
-            <button
-              key={alt.id}
-              type="button"
-              onClick={() => {
-                selectAlternativeJourney(alt);
-                setOverlay('none');
-              }}
-              className="flex w-full flex-col gap-2.5 rounded-2xl border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] p-3.5 text-left transition-colors hover:bg-[var(--wl-surface-elevated)]"
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="flex items-baseline gap-1.5">
-                  <span className="font-display text-lg font-extrabold text-[var(--wl-text)]">
-                    {alt.estimatedDurationMinutes} min
-                  </span>
-                  <span className="text-xs font-medium text-[var(--wl-muted)]">
-                    · {formatLondonTime(alt.estimatedArrivalTime)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <FareBadge fare={alt.fare} compact />
-                  <span className="text-xs font-bold text-[var(--wl-text)]">
-                    {alt.comparisonWithRecommended?.durationDeltaMinutes
-                      ? `${alt.comparisonWithRecommended.durationDeltaMinutes > 0 ? '+' : ''}${alt.comparisonWithRecommended.durationDeltaMinutes}m`
-                      : alt.primaryReason}
-                  </span>
-                </div>
-              </div>
+      />
 
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--wl-muted)]">
-                <span>
-                  {alt.changesCount === 0
-                    ? 'Direct'
-                    : `${alt.changesCount} ${alt.changesCount === 1 ? 'change' : 'changes'}`}
-                </span>
-                <span>· {alt.walkingDurationMinutes}m walk</span>
-                {alt.disruptions[0] && (
-                  <span className="font-bold text-[#d97706]">
-                    · {alt.disruptions[0].title}
-                  </span>
-                )}
-              </div>
-
-              <ProportionalJourneyBar journey={alt} />
-            </button>
-          ))}
-        </div>
-      </NativeModalDialog>
-
-      {/* OVERLAY 2: LIVE LONDON STATUS BOARD */}
-      <NativeModalDialog
+      <LondonStatusDialog
         open={overlay === 'status'}
+        items={statusItems as StatusBoardItem[]}
+        isOffline={isOffline}
+        isFetching={networkQuery.isFetching}
+        updatedLabel={
+          networkQuery.data?.checkedAt
+            ? `Updated ${formatClockNow(networkQuery.data.checkedAt)}`
+            : 'Live TfL network'
+        }
+        onRefresh={() => void networkQuery.refetch()}
         onClose={() => setOverlay('none')}
-        title="London status"
-        subtitle={
-          isOffline
-            ? 'Offline · showing last snapshot'
-            : networkQuery.data?.checkedAt
-              ? `Updated ${formatClockNow(networkQuery.data.checkedAt)}`
-              : 'Live TfL network'
-        }
-        headerAction={
-          <button
-            type="button"
-            onClick={() => void networkQuery.refetch()}
-            aria-label="Refresh London status"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] text-[var(--wl-text)]"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${networkQuery.isFetching ? 'wl-spin' : ''}`}
-              aria-hidden="true"
-            />
-          </button>
-        }
-      >
-        <div className="flex flex-col gap-3">
-          <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-            {(
-              [
-                ['all', 'All'],
-                ['disrupted', 'Disrupted'],
-                ['tube', 'Tube'],
-                ['rail', 'Rail'],
-                ['bus', 'Bus'],
-              ] as const
-            ).map(([tab, label]) => {
-              const selected = statusTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setStatusTab(tab)}
-                  className="h-9 shrink-0 rounded-[10px] px-3 text-xs font-bold transition-colors"
-                  style={{
-                    backgroundColor: selected
-                      ? 'var(--wl-action-bg)'
-                      : 'var(--wl-surface-subtle)',
-                    color: selected ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+      />
 
-          {filteredStatusItems.length === 0 ? (
-            <p className="py-8 text-center text-sm text-[var(--wl-muted)]">
-              {statusTab === 'disrupted'
-                ? 'No active disruptions reported'
-                : 'No status items for this mode'}
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {filteredStatusItems.map((item) => {
-                const open = expandedStatusId === item.id;
-                const statusColor = item.isGood
-                  ? '#16a34a'
-                  : item.severity <= 4
-                    ? '#dc2626'
-                    : '#d97706';
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={!item.detail}
-                    onClick={() => setExpandedStatusId(open ? null : item.id)}
-                    className="flex w-full flex-col rounded-2xl bg-[var(--wl-surface-subtle)] px-3.5 py-3 text-left transition-colors hover:bg-[var(--wl-surface-elevated)] disabled:cursor-default"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className="h-5 w-1.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: item.colour }}
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-[var(--wl-text)]">
-                            {item.name}
-                          </div>
-                          {item.affectsRoute && !item.isGood && (
-                            <div className="text-[11px] font-bold text-[#d97706]">
-                              Affects your current route
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <span
-                        className="inline-flex shrink-0 items-center gap-1 text-xs font-bold"
-                        style={{ color: statusColor }}
-                      >
-                        {item.isGood ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : item.severity <= 4 ? (
-                          <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        {item.statusTag}
-                      </span>
-                    </div>
-                    {open && item.detail && (
-                      <p className="mt-2 text-xs leading-relaxed text-[var(--wl-muted)]">
-                        {item.detail}
-                      </p>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </NativeModalDialog>
-
-      {/* OVERLAY 3: SETTINGS & SAVED SHEET */}
-      <NativeModalDialog
+      <SettingsAndSavedDialog
         open={overlay === 'settings'}
+        settings={settings}
+        is3D={is3D}
+        reducedMotion={reducedMotion}
+        hasLocationPermission={hasLocationPermission}
+        gpsOutsideLondon={gpsOutsideLondon}
+        liveGps={liveGps}
+        savedPlaces={savedPlaces}
+        history={history}
+        canInstall={Boolean(installPrompt)}
         onClose={() => setOverlay('none')}
-        title="Settings & saved"
-      >
-        <div className="flex flex-col gap-4">
-          {/* Appearance */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-[var(--wl-muted)]">Appearance</span>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  ['dark', 'Dark'],
-                  ['light', 'Light'],
-                  ['system', 'Auto'],
-                ] as const
-              ).map(([mode, label]) => {
-                const selected = settings.theme === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => updateSettings({ theme: mode })}
-                    className="h-10 rounded-xl text-xs font-bold transition-colors"
-                    style={{
-                      backgroundColor: selected
-                        ? 'var(--wl-action-bg)'
-                        : 'var(--wl-surface-subtle)',
-                      color: selected ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+        onUpdateSettings={updateSettings}
+        onRequestGps={requestBrowserGps}
+        onEditSavedSlot={(cat) => openSearchSurface(cat)}
+        onRemoveSavedPlace={removeSavedPlace}
+        onRepeatHistory={handleRepeatHistory}
+        onDeleteHistory={deleteHistoryEntry}
+        onInstallApp={async () => {
+          if (!installPrompt) return;
+          await installPrompt.prompt();
+          setInstallPrompt(null);
+        }}
+        onClearAllData={() => {
+          clearAllSavedPlaces();
+          void clearAllHistory();
+        }}
+      />
 
-          {/* 3D & Reduced Motion */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => updateSettings({ mapMode: is3D ? '2d' : '3d' })}
-              className="h-10 rounded-xl text-xs font-bold transition-colors"
-              style={{
-                backgroundColor: is3D ? 'var(--wl-action-bg)' : 'var(--wl-surface-subtle)',
-                color: is3D ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-              }}
-            >
-              3D Buildings: {is3D ? 'On' : 'Off'}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                updateSettings({ reducedMotion: reducedMotion ? 'off' : 'on' })
-              }
-              className="h-10 rounded-xl text-xs font-bold transition-colors"
-              style={{
-                backgroundColor: reducedMotion
-                  ? 'var(--wl-action-bg)'
-                  : 'var(--wl-surface-subtle)',
-                color: reducedMotion ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-              }}
-            >
-              Reduced motion: {reducedMotion ? 'On' : 'Off'}
-            </button>
-          </div>
-
-          {/* Default Route Preference */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-[var(--wl-muted)]">
-              Default route preference
-            </span>
-            <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-              {PROFILE_FILTERS.map((f) => {
-                const selected = settings.defaultProfile === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => updateSettings({ defaultProfile: f.id })}
-                    className="h-9 shrink-0 rounded-[10px] px-3 text-xs font-bold transition-colors"
-                    style={{
-                      backgroundColor: selected
-                        ? 'var(--wl-action-bg)'
-                        : 'var(--wl-surface-subtle)',
-                      color: selected ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                    }}
-                  >
-                    {f.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Location Tracking Status */}
-          <button
-            type="button"
-            onClick={requestBrowserGps}
-            className="flex w-full items-center justify-between rounded-xl bg-[var(--wl-surface-subtle)] px-3.5 py-3 text-left"
-          >
-            <div>
-              <div className="text-sm font-medium text-[var(--wl-text)]">
-                Location tracking
-              </div>
-              <div className="text-xs text-[var(--wl-muted)]">
-                {!hasLocationPermission
-                  ? 'Permission needed · tap to enable'
-                  : gpsOutsideLondon
-                    ? 'Active · currently outside Greater London'
-                    : liveGps
-                      ? 'Live GPS active (5–10s updates)'
-                      : 'Waiting for GPS lock'}
-              </div>
-            </div>
-            <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full"
-              style={{
-                backgroundColor:
-                  hasLocationPermission && !gpsOutsideLondon ? '#0ea5e9' : '#d97706',
-              }}
-            />
-          </button>
-
-          {/* Saved Places */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-[var(--wl-muted)]">Saved places</span>
-            {(
-              [
-                ['home', 'Home'],
-                ['university', 'Uni'],
-                ['work', 'Work'],
-              ] as const
-            ).map(([cat, label]) => {
-              const existing = savedPlaces.find((p) => p.category === cat);
-              return (
-                <div
-                  key={cat}
-                  className="flex items-center justify-between rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openSearchSurface(cat)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="text-[11px] font-semibold text-[var(--wl-muted)]">
-                      {label}
-                    </div>
-                    <div
-                      className={`truncate text-sm font-medium ${
-                        existing ? 'text-[var(--wl-text)]' : 'text-[var(--wl-muted)]'
-                      }`}
-                    >
-                      {existing ? existing.location.name : 'Tap to set'}
-                    </div>
-                  </button>
-                  {existing && (
-                    <button
-                      type="button"
-                      onClick={() => removeSavedPlace(existing.id)}
-                      aria-label={`Remove ${label}`}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--wl-muted)] hover:text-[#dc2626]"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            {savedPlaces
-              .filter((p) => p.category === 'custom')
-              .map((sp) => (
-                <div
-                  key={sp.id}
-                  className="flex items-center justify-between rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2"
-                >
-                  <span className="truncate text-sm font-medium text-[var(--wl-text)]">
-                    {sp.location.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => removeSavedPlace(sp.id)}
-                    aria-label={`Remove ${sp.location.name}`}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--wl-muted)] hover:text-[#dc2626]"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-          </div>
-
-          {/* Recent Trips */}
-          {history.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold text-[var(--wl-muted)]">Recent trips</span>
-              {history.slice(0, 6).map((trip) => (
-                <div
-                  key={trip.id}
-                  className="flex items-center justify-between rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleRepeatHistory(trip)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="truncate text-sm font-medium text-[var(--wl-text)]">
-                      {trip.destination.name}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--wl-muted)]">
-                      From {trip.origin.name} · {trip.estimatedDurationMinutes}m
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteHistoryEntry(trip.id)}
-                    aria-label={`Delete recent trip to ${trip.destination.name}`}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--wl-muted)] hover:text-[#dc2626]"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {installPrompt && (
-            <button
-              type="button"
-              onClick={async () => {
-                await installPrompt.prompt();
-                setInstallPrompt(null);
-              }}
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--wl-gps-surface)] text-xs font-bold text-[#0ea5e9]"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Install Wayline app
-            </button>
-          )}
-
-          <div className="flex items-center justify-between pt-2">
-            <span className="text-[11px] text-[var(--wl-muted)]">
-              Powered by TfL Open Data · OpenFreeMap
-            </span>
-            {(savedPlaces.length > 0 || history.length > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  clearAllSavedPlaces();
-                  void clearAllHistory();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-[#dc2626] hover:bg-[var(--wl-closed-surface)]"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Clear data
-              </button>
-            )}
-          </div>
-        </div>
-      </NativeModalDialog>
-
-      {/* OVERLAY 4: END ACTIVE JOURNEY CONFIRMATION */}
       <NativeModalDialog
         open={showEndConfirm}
         onClose={() => setShowEndConfirm(false)}
@@ -2650,287 +2119,38 @@ function WaylineWorkspace() {
         </div>
       </NativeModalDialog>
 
-      {/* OVERLAY 5: NEARBY LONDON STOPS LIST */}
-      <NativeModalDialog
+      <NearbyStopsDialog
         open={overlay === 'nearby'}
+        stops={nearbyStopsQuery.data?.stops ?? []}
+        isLoading={nearbyStopsQuery.isLoading}
+        isFetching={nearbyStopsQuery.isFetching}
+        hasLiveLondonGps={Boolean(liveGps && !gpsOutsideLondon)}
+        onRefresh={() => void nearbyStopsQuery.refetch()}
+        onSelectStop={openStopBoard}
         onClose={() => setOverlay('none')}
-        title="Nearby stops"
-        subtitle={
-          liveGps && !gpsOutsideLondon
-            ? 'Sorted by walking distance from your live GPS'
-            : 'Central London stops · enable GPS for stops near you'
-        }
-        headerAction={
-          <button
-            type="button"
-            onClick={() => void nearbyStopsQuery.refetch()}
-            aria-label="Refresh nearby stops"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] text-[var(--wl-text)]"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${nearbyStopsQuery.isFetching ? 'wl-spin' : ''}`}
-              aria-hidden="true"
-            />
-          </button>
-        }
-      >
-        <div className="flex flex-col gap-2">
-          {nearbyStopsQuery.isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="wl-spin h-5 w-5 text-[var(--wl-muted)]" aria-hidden="true" />
-            </div>
-          ) : (nearbyStopsQuery.data?.stops ?? []).length === 0 ? (
-            <p className="py-6 text-center text-sm text-[var(--wl-muted)]">
-              No London stops found within 450m.
-            </p>
-          ) : (
-            (nearbyStopsQuery.data?.stops ?? []).map((s: NearbyStop) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => openStopBoard(s.id, s.name)}
-                className="flex w-full items-center justify-between gap-2.5 rounded-2xl bg-[var(--wl-surface-subtle)] px-3.5 py-3 text-left transition-colors hover:bg-[var(--wl-surface-elevated)]"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  {s.stopLetter ? (
-                    <LondonStopDisc letter={s.stopLetter} />
-                  ) : (
-                    <ModeColorDots modes={s.modes} />
-                  )}
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-[var(--wl-text)]">
-                      {s.name}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--wl-muted)]">
-                      {s.towards ? `→ ${s.towards}` : s.lines.slice(0, 5).join(' · ') || 'Tap for live board'}
-                    </div>
-                  </div>
-                </div>
-                <span className="shrink-0 text-xs font-bold tabular-nums text-[var(--wl-muted)]">
-                  {formatDistanceMetres(s.distanceMetres)}
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-      </NativeModalDialog>
+      />
 
-      {/* OVERLAY 6: LIVE TAP-A-STOP DEPARTURE BOARD */}
-      <NativeModalDialog
+      <StopDepartureBoardDialog
         open={overlay === 'stop-board'}
+        board={stopBoardQuery.data}
+        fallbackName={selectedStopFallbackName}
+        isLoading={stopBoardQuery.isLoading}
+        isFetching={stopBoardQuery.isFetching}
+        isOffline={isOffline}
+        updatedLabel={
+          stopBoardQuery.data?.checkedAt
+            ? `Live TfL board · updated ${formatClockNow(stopBoardQuery.data.checkedAt)}`
+            : 'Checking live departures…'
+        }
+        onRefresh={() => void stopBoardQuery.refetch()}
+        onRouteHere={(targetLoc) => {
+          setDestination(targetLoc);
+          setDestQuery(targetLoc.name);
+          setOverlay('none');
+          void executePlan(undefined, targetLoc);
+        }}
         onClose={() => setOverlay('none')}
-        title={stopBoardQuery.data?.stop.name || selectedStopFallbackName || 'Live departures'}
-        subtitle={
-          isOffline
-            ? 'Offline · reconnect for live countdowns'
-            : stopBoardQuery.data?.checkedAt
-              ? `Live TfL board · updated ${formatClockNow(stopBoardQuery.data.checkedAt)}`
-              : 'Checking live departures…'
-        }
-        headerAction={
-          <button
-            type="button"
-            onClick={() => void stopBoardQuery.refetch()}
-            aria-label="Refresh departure board"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] text-[var(--wl-text)]"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${stopBoardQuery.isFetching ? 'wl-spin' : ''}`}
-              aria-hidden="true"
-            />
-          </button>
-        }
-      >
-        {(() => {
-          const board = stopBoardQuery.data;
-          if (stopBoardQuery.isLoading && !board) {
-            return (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 className="wl-spin h-5 w-5 text-[var(--wl-muted)]" aria-hidden="true" />
-              </div>
-            );
-          }
-          if (!board) {
-            return (
-              <p className="py-6 text-center text-sm text-[var(--wl-muted)]">
-                Could not load live departures for this stop right now.
-              </p>
-            );
-          }
-
-          const statusCat = board.stop.status?.category;
-          const isClosed = statusCat === 'reported_closure';
-          const isWarn = statusCat === 'reported_diversion' || statusCat === 'restricted_service';
-          const isUnknown = !statusCat || statusCat === 'status_unavailable';
-          const lineNames = [
-            ...new Set(board.arrivals.map((a) => a.lineName).filter(Boolean)),
-          ].slice(0, 8);
-          const visibleArrivals =
-            stopBoardLineFilter === 'all'
-              ? board.arrivals
-              : board.arrivals.filter((a) => a.lineName === stopBoardLineFilter);
-
-          return (
-            <div className="flex flex-col gap-3">
-              {/* Stop meta + 5-state health status */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {board.stop.stopLetter && (
-                    <LondonStopDisc letter={board.stop.stopLetter} isClosed={isClosed} size="md" />
-                  )}
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold"
-                    style={{
-                      backgroundColor: isClosed
-                        ? 'var(--wl-closed-surface)'
-                        : isWarn
-                          ? 'var(--wl-warn-surface)'
-                          : isUnknown
-                            ? 'var(--wl-surface-subtle)'
-                            : 'var(--wl-clear-surface)',
-                      color: isClosed
-                        ? '#dc2626'
-                        : isWarn
-                          ? '#d97706'
-                          : isUnknown
-                            ? 'var(--wl-muted)'
-                            : '#16a34a',
-                    }}
-                  >
-                    {isClosed ? (
-                      <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : isWarn ? (
-                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : isUnknown ? (
-                      <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    {board.stop.status?.label || 'Status unverified'}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetLoc: Location = {
-                      id: board.stop.id,
-                      name: board.stop.name,
-                      type: board.stop.modes.includes('public-bus') && board.stop.modes.length === 1 ? 'bus_stop' : 'station',
-                      coordinates: board.stop.coordinates,
-                      modes: board.stop.modes,
-                      stopLetter: board.stop.stopLetter,
-                      icsId: board.stop.icsId,
-                    };
-                    setDestination(targetLoc);
-                    setDestQuery(targetLoc.name);
-                    setOverlay('none');
-                    void executePlan(undefined, targetLoc);
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold"
-                  style={{
-                    backgroundColor: 'var(--wl-action-bg)',
-                    color: 'var(--wl-action-text)',
-                  }}
-                >
-                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                  Route here
-                </button>
-              </div>
-
-              {board.stop.status?.replacementStop && (
-                <ClosureDetourStrip
-                  closedStopLetter={board.stop.stopLetter}
-                  closedName={board.stop.name}
-                  replacement={board.stop.status.replacementStop}
-                />
-              )}
-
-              {board.disruptions.length > 0 && !board.stop.status?.replacementStop && (
-                <div className="rounded-xl border border-[#d97706] bg-[var(--wl-warn-surface)] px-3 py-2 text-xs text-[var(--wl-text)]">
-                  <div className="font-bold text-[#d97706]">{board.disruptions[0].title}</div>
-                  <p className="mt-0.5 text-[11px]">{board.disruptions[0].plainExplanation}</p>
-                </div>
-              )}
-
-              {/* Line filter pills */}
-              {lineNames.length > 1 && (
-                <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-                  <button
-                    type="button"
-                    onClick={() => setStopBoardLineFilter('all')}
-                    className="h-8 shrink-0 rounded-lg px-2.5 text-[11px] font-bold"
-                    style={{
-                      backgroundColor:
-                        stopBoardLineFilter === 'all'
-                          ? 'var(--wl-action-bg)'
-                          : 'var(--wl-surface-subtle)',
-                      color:
-                        stopBoardLineFilter === 'all'
-                          ? 'var(--wl-action-text)'
-                          : 'var(--wl-muted)',
-                    }}
-                  >
-                    All
-                  </button>
-                  {lineNames.map((ln) => {
-                    const sel = stopBoardLineFilter === ln;
-                    return (
-                      <button
-                        key={ln}
-                        type="button"
-                        onClick={() => setStopBoardLineFilter(ln)}
-                        className="h-8 shrink-0 rounded-lg px-2.5 text-[11px] font-bold"
-                        style={{
-                          backgroundColor: sel
-                            ? 'var(--wl-action-bg)'
-                            : 'var(--wl-surface-subtle)',
-                          color: sel ? 'var(--wl-action-text)' : 'var(--wl-muted)',
-                        }}
-                      >
-                        {ln}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Live countdown list */}
-              {visibleArrivals.length === 0 ? (
-                <p className="py-5 text-center text-xs text-[var(--wl-muted)]">
-                  No live departures predicted right now. Check stop signage — empty countdowns do not confirm closure.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {visibleArrivals.map((arr) => (
-                    <div
-                      key={arr.id}
-                      className="flex items-center justify-between gap-2.5 rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <LineColorPill label={arr.lineName} mode={arr.mode} />
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-[var(--wl-text)]">
-                            {arr.destinationName}
-                          </div>
-                          {arr.platformName && (
-                            <div className="truncate text-[11px] text-[var(--wl-muted)]">
-                              {arr.platformName}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <span className="shrink-0 font-display text-sm font-extrabold text-[#16a34a]">
-                        {formatArrivalCountdown(arr.timeToStationSeconds)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })()}
-      </NativeModalDialog>
+      />
     </div>
   );
 }

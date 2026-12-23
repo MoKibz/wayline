@@ -1,9 +1,9 @@
-import { apiSuccess, enforceApiRateLimit, handleApiError } from '@/server/api-response';
+import { apiSuccess, enforceApiRateLimitAsync, handleApiError } from '@/server/api-response';
 import { planJourneys } from '@/server/journey-service';
 import { PlanJourneyBodySchema } from '@/server/validation';
 
 export async function POST(request: Request) {
-  const rateLimited = enforceApiRateLimit(request);
+  const rateLimited = await enforceApiRateLimitAsync(request);
   if (rateLimited) return rateLimited;
 
   try {
