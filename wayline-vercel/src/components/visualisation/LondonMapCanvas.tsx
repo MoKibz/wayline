@@ -38,6 +38,7 @@ export interface LondonMapCanvasProps {
   activeSession: JourneySession | null;
   mutedPreviousJourney: Journey | null;
   liveGps: Coordinates | null;
+  liveHeadingDeg?: number | null;
   followUser: boolean;
   is3D: boolean;
   isDark: boolean;
@@ -56,6 +57,7 @@ export default function LondonMapCanvas({
   activeSession,
   mutedPreviousJourney,
   liveGps,
+  liveHeadingDeg = null,
   followUser,
   is3D,
   isDark,
@@ -72,6 +74,8 @@ export default function LondonMapCanvas({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const calloutMarkersRef = useRef<maplibregl.Marker[]>([]);
   const youMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const youConeRef = useRef<HTMLDivElement | null>(null);
+  const liveHeadingRef = useRef<number | null>(liveHeadingDeg);
   const initialGpsCenteredRef = useRef(false);
   const is3DRef = useRef(is3D);
   const reducedMotionRef = useRef(reducedMotion);
@@ -83,6 +87,7 @@ export default function LondonMapCanvas({
   is3DRef.current = is3D;
   reducedMotionRef.current = reducedMotion;
   onUserDragRef.current = onUserDrag;
+  liveHeadingRef.current = liveHeadingDeg;
 
   // 1. Initialize MapLibre GL JS with real 3D extruded London buildings + fast zoomed-out loading
   useEffect(() => {
@@ -599,17 +604,23 @@ export default function LondonMapCanvas({
     setData('wayline-transit', transitFeatures);
     setData('wayline-stops', stopFeatures);
 
-    // Live "You" directional beacon (dot + non-overlapping "You" pill cleanly below!)
+    // Live "You" directional beacon (dot + compass cone + non-overlapping "You" pill cleanly below!)
     if (liveGps && isValidCoordinates(liveGps)) {
       if (!youMarkerRef.current) {
         const wrap = document.createElement('div');
         wrap.className = 'wl-you-wrap';
+        const stage = document.createElement('div');
+        stage.className = 'wl-you-beacon-stage';
+        const cone = document.createElement('div');
+        cone.className = 'wl-you-cone';
+        youConeRef.current = cone;
         const dot = document.createElement('div');
         dot.className = 'wl-you-dot';
+        stage.append(cone, dot);
         const pill = document.createElement('div');
         pill.className = 'wl-you-pill';
         pill.textContent = 'You';
-        wrap.append(dot, pill);
+        wrap.append(stage, pill);
         youMarkerRef.current = new maplibregl.Marker({
           element: wrap,
           anchor: 'top',
@@ -620,11 +631,45 @@ export default function LondonMapCanvas({
       } else {
         youMarkerRef.current.setLngLat([liveGps.lon, liveGps.lat]);
       }
+
+      if (youConeRef.current) {
+        const heading = liveHeadingRef.current;
+        if (typeof heading === 'number' && Number.isFinite(heading)) {
+          const relDeg = heading - map.getBearing();
+          youConeRef.current.dataset.active = 'true';
+          youConeRef.current.style.transform = `rotate(${relDeg}deg)`;
+        } else {
+          youConeRef.current.dataset.active = 'false';
+        }
+      }
     } else if (youMarkerRef.current) {
       youMarkerRef.current.remove();
       youMarkerRef.current = null;
+      youConeRef.current = null;
     }
   }, [journey, activeSession, mutedPreviousJourney, liveGps, styleReady, isDark]);
+
+  // 4b. Keep compass heading cone smoothly aligned with device heading & map rotation
+  useEffect(() => {
+    const map = mapRef.current;
+    const syncCone = () => {
+      const cone = youConeRef.current;
+      if (!cone || !map) return;
+      if (typeof liveHeadingDeg === 'number' && Number.isFinite(liveHeadingDeg)) {
+        const relDeg = liveHeadingDeg - map.getBearing();
+        cone.dataset.active = 'true';
+        cone.style.transform = `rotate(${relDeg}deg)`;
+      } else {
+        cone.dataset.active = 'false';
+      }
+    };
+    syncCone();
+    if (!map) return;
+    map.on('rotate', syncCone);
+    return () => {
+      map.off('rotate', syncCone);
+    };
+  }, [liveHeadingDeg, styleReady]);
 
   // 5. Skippable Route Preview Glider Animation
   useEffect(() => {

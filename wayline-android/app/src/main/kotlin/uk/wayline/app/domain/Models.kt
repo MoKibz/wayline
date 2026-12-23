@@ -42,6 +42,52 @@ data class GeoPoint(
 )
 
 @Serializable
+data class GpsFix(
+  val point: GeoPoint,
+  val accuracyMetres: Float? = null,
+  val speedMps: Float? = null,
+  val bearingDeg: Float? = null,
+  val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class WalkTurnDirection {
+  STRAIGHT,
+  LEFT,
+  RIGHT,
+  SLIGHT_LEFT,
+  SLIGHT_RIGHT,
+  SHARP_LEFT,
+  SHARP_RIGHT,
+  UTURN,
+  UNKNOWN
+}
+
+@Serializable
+data class WalkTurnStep(
+  val heading: String,
+  val streetName: String = "",
+  val description: String,
+  val turnDirection: WalkTurnDirection = WalkTurnDirection.STRAIGHT,
+  val distanceMetres: Int = 0,
+  val cumulativeDistanceMetres: Int? = null,
+  val skyDirection: Int? = null,
+  val point: GeoPoint? = null
+)
+
+@Serializable
+data class JourneyFare(
+  val totalCostPence: Int,
+  val formattedCost: String,
+  val chargeLevel: String? = null,
+  val peakPence: Int? = null,
+  val offPeakPence: Int? = null,
+  val lowZone: Int? = null,
+  val highZone: Int? = null,
+  val isHopperFare: Boolean = false
+)
+
+@Serializable
 data class PlaceItem(
   val id: String,
   val name: String,
@@ -129,6 +175,7 @@ data class JourneyLegModel(
   val distanceMetres: Int? = null,
   val path: List<GeoPoint> = emptyList(),
   val intermediateStops: List<StopNode> = emptyList(),
+  val walkSteps: List<WalkTurnStep> = emptyList(),
   val boardHealth: StopHealth = StopHealth.CLEAR,
   val alightHealth: StopHealth = StopHealth.CLEAR,
   val replacementStop: ReplacementStop? = null,
@@ -155,6 +202,7 @@ data class JourneyModel(
   val isBlocked: Boolean = false,
   val hasUnverifiedStops: Boolean = false,
   val stepFreeOk: Boolean = true,
+  val fare: JourneyFare? = null,
   val fetchedAtMs: Long = 0L
 ) {
   val allPoints: List<GeoPoint>
@@ -212,8 +260,12 @@ data class ActiveTripState(
   val remainingLegPath: List<GeoPoint> = emptyList(),
   val liveRemainingLegMetres: Int? = null,
   val liveRemainingStops: Int? = null,
+  val activeWalkStepIndex: Int? = null,
   val legProgressFraction: Float = 0f,
-  val offRouteStrikes: Int = 0
+  val offRouteStrikes: Int = 0,
+  val gpsAccuracyMetres: Int? = null,
+  val gpsLowAccuracy: Boolean = false,
+  val alertedApproachingLegIndex: Int? = null
 ) {
   val currentLeg: JourneyLegModel?
     get() = journey.legs.getOrNull(legIndex)

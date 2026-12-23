@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +61,9 @@ import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.iconImage
 import org.maplibre.android.style.layers.PropertyFactory.iconOffset
 import org.maplibre.android.style.layers.PropertyFactory.iconPadding
+import org.maplibre.android.style.layers.PropertyFactory.iconPitchAlignment
+import org.maplibre.android.style.layers.PropertyFactory.iconRotate
+import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
 import org.maplibre.android.style.layers.PropertyFactory.lineBlur
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
@@ -92,6 +97,7 @@ fun LondonMapCanvas(
   activeTrip: ActiveTripState?,
   mutedPreviousPath: List<GeoPoint>,
   liveGps: GeoPoint?,
+  liveHeadingDeg: Float? = null,
   followUser: Boolean,
   is3D: Boolean,
   isDark: Boolean,
@@ -223,10 +229,19 @@ fun LondonMapCanvas(
       activeTrip = activeTrip,
       mutedPreviousPath = mutedPreviousPath,
       liveGps = liveGps,
+      liveHeadingDeg = liveHeadingDeg,
       isDark = isDark,
       densityScale = densityScale,
       slotCache = slotSignatureCache
     )
+  }
+
+  // 4a. Lightweight compass heading cone updates (only refreshes 1 GeoJSON feature, zero route rebuild)
+  LaunchedEffect(mapInstance, styleReady, liveGps, liveHeadingDeg) {
+    val map = mapInstance ?: return@LaunchedEffect
+    val style = map.style ?: return@LaunchedEffect
+    if (!styleReady) return@LaunchedEffect
+    updateCompassConeSource(style, liveGps, liveHeadingDeg)
   }
 
   // 4b. Skippable Route Preview Glider Animation (suppressed in active navigation or reduced motion)
@@ -570,6 +585,7 @@ private fun setupWaylineLayers(
     "wayline-transit-src",
     "wayline-stops-src",
     "wayline-glider-src",
+    "wayline-gps-cone-src",
     "wayline-gps-src",
     "wayline-callouts-src"
   ).forEach { id ->
@@ -578,7 +594,8 @@ private fun setupWaylineLayers(
     }
   }
 
-  // Register static "You" badge bitmap
+  // Register static directional compass cone & "You" badge bitmaps
+  ensureCompassConeBitmap(style, slotCache, densityScale)
   ensurePillBitmap(
     style = style,
     slotCache = slotCache,
@@ -689,7 +706,18 @@ private fun setupWaylineLayers(
     )
   )
 
-  // Live "You" GPS Radar Halo + Core Dot
+  // Live "You" Directional Compass Cone + GPS Radar Halo + Core Dot
+  style.addLayer(
+    SymbolLayer("wayline-gps-cone-layer", "wayline-gps-cone-src").withProperties(
+      iconImage("beacon-compass-cone"),
+      iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+      iconRotate(get("bearing")),
+      iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+      iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+      iconAllowOverlap(true),
+      iconIgnorePlacement(true)
+    )
+  )
   style.addLayer(
     CircleLayer("wayline-gps-halo", "wayline-gps-src").withProperties(
       circleRadius(19.0f),
@@ -748,6 +776,7 @@ private fun updateRouteAndCallouts(
   activeTrip: ActiveTripState?,
   mutedPreviousPath: List<GeoPoint>,
   liveGps: GeoPoint?,
+  liveHeadingDeg: Float?,
   isDark: Boolean,
   densityScale: Float,
   slotCache: MutableMap<String, String>
@@ -950,8 +979,59 @@ private fun updateRouteAndCallouts(
     ?.setGeoJson(FeatureCollection.fromFeatures(stopFeatures))
   style.getSourceAs<GeoJsonSource>("wayline-gps-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(gpsFeatures))
+  updateCompassConeSource(style, liveGps, liveHeadingDeg)
   style.getSourceAs<GeoJsonSource>("wayline-callouts-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(calloutFeatures))
+}
+
+private fun updateCompassConeSource(style: Style, liveGps: GeoPoint?, headingDeg: Float?) {
+  val features = if (liveGps != null && headingDeg != null && headingDeg.isFinite()) {
+    arrayOf(
+      Feature.fromGeometry(Point.fromLngLat(liveGps.lon, liveGps.lat)).apply {
+        addNumberProperty("bearing", headingDeg)
+      }
+    )
+  } else emptyArray()
+  style.getSourceAs<GeoJsonSource>("wayline-gps-cone-src")
+    ?.setGeoJson(FeatureCollection.fromFeatures(features))
+}
+
+private fun ensureCompassConeBitmap(
+  style: Style,
+  slotCache: MutableMap<String, String>,
+  density: Float
+) {
+  val slotId = "beacon-compass-cone"
+  if (slotCache[slotId] == "v1-$density") return
+  val size = (44f * density).toInt().coerceAtLeast(64)
+  val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(bmp)
+  val cx = size / 2f
+  val cy = size.toFloat()
+  val conePath = Path().apply {
+    moveTo(cx, cy)
+    lineTo(size * 0.10f, size * 0.04f)
+    quadTo(cx, -size * 0.04f, size * 0.90f, size * 0.04f)
+    close()
+  }
+  val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    shader = RadialGradient(
+      cx,
+      cy,
+      size.toFloat(),
+      intArrayOf(
+        AndroidColor.argb(145, 14, 165, 233),
+        AndroidColor.argb(65, 56, 189, 248),
+        AndroidColor.argb(0, 56, 189, 248)
+      ),
+      floatArrayOf(0f, 0.55f, 1f),
+      Shader.TileMode.CLAMP
+    )
+  }
+  canvas.drawPath(conePath, paint)
+  style.addImage(slotId, bmp)
+  bmp.recycle()
+  slotCache[slotId] = "v1-$density"
 }
 
 /**

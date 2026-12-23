@@ -4,12 +4,18 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUp,
+  ArrowUpLeft,
+  ArrowUpRight,
   Bus,
   Check,
   ChevronDown,
   ChevronUp,
+  CornerUpLeft,
+  CornerUpRight,
   Footprints,
   HelpCircle,
+  RotateCcw,
   TrainFront,
   X,
 } from 'lucide-react';
@@ -17,10 +23,13 @@ import { MODE_COLOURS } from '@/domain/constants';
 import { formatDistanceMetres } from '@/domain/geo';
 import type {
   Journey,
+  JourneyFare,
   JourneyLeg,
   StopStatusCategory,
   TransportMode,
   VerifiedReplacementStop,
+  WalkTurnDirection,
+  WalkTurnStep,
 } from '@/domain/types';
 import { formatLondonTime } from '@/lib/time';
 
@@ -99,6 +108,89 @@ export function ModeColorDots({ modes }: { modes: TransportMode[] }) {
         />
       ))}
     </span>
+  );
+}
+
+/**
+ * Solid TfL Pay-as-you-go Fare Pill (only rendered when TfL returns verified fare data).
+ */
+export function FareBadge({ fare, compact = false }: { fare?: JourneyFare; compact?: boolean }) {
+  if (!fare || fare.totalCostPence <= 0) return null;
+  const sub = fare.isHopperFare
+    ? 'Hopper'
+    : !compact && fare.chargeLevel
+      ? fare.chargeLevel
+      : undefined;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2 py-0.5 text-[11px] font-bold tabular-nums text-[var(--wl-text)]"
+      title={
+        fare.lowZone && fare.highZone
+          ? `TfL PAYG Zone ${fare.lowZone}–${fare.highZone}${fare.chargeLevel ? ` · ${fare.chargeLevel}` : ''}`
+          : 'TfL single adult pay as you go fare'
+      }
+    >
+      <span>{fare.formattedCost}</span>
+      {sub && <span className="font-medium text-[var(--wl-muted)]">· {sub}</span>}
+    </span>
+  );
+}
+
+export function WalkTurnIcon({
+  direction,
+  className = 'h-4 w-4 shrink-0',
+}: {
+  direction: WalkTurnDirection;
+  className?: string;
+}) {
+  switch (direction) {
+    case 'LEFT':
+    case 'SHARP_LEFT':
+      return <CornerUpLeft className={className} aria-hidden="true" />;
+    case 'RIGHT':
+    case 'SHARP_RIGHT':
+      return <CornerUpRight className={className} aria-hidden="true" />;
+    case 'SLIGHT_LEFT':
+      return <ArrowUpLeft className={className} aria-hidden="true" />;
+    case 'SLIGHT_RIGHT':
+      return <ArrowUpRight className={className} aria-hidden="true" />;
+    case 'UTURN':
+      return <RotateCcw className={className} aria-hidden="true" />;
+    default:
+      return <ArrowUp className={className} aria-hidden="true" />;
+  }
+}
+
+export function ActiveWalkTurnStrip({
+  step,
+  nextStep,
+}: {
+  step: WalkTurnStep;
+  nextStep?: WalkTurnStep;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#0ea5e9]/40 bg-[var(--wl-gps-surface)] px-3 py-2.5">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0ea5e9] text-white">
+          <WalkTurnIcon direction={step.turnDirection} className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <div className="truncate text-xs font-bold text-[var(--wl-text)]">
+            {step.description}
+          </div>
+          {nextStep && (
+            <div className="truncate text-[11px] font-medium text-[var(--wl-muted)]">
+              Then: {nextStep.description}
+            </div>
+          )}
+        </div>
+      </div>
+      {step.distanceMetres > 0 && (
+        <span className="shrink-0 rounded-lg bg-[var(--wl-surface)] px-2 py-1 text-[11px] font-bold tabular-nums text-[var(--wl-text)]">
+          {formatDistanceMetres(step.distanceMetres)}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -288,9 +380,11 @@ function StopHealthGlyph({ category }: { category?: StopStatusCategory }) {
 export function VerticalTubeSpine({
   legs,
   activeLegIndex = null,
+  activeWalkStepIndex = null,
 }: {
   legs: JourneyLeg[];
   activeLegIndex?: number | null;
+  activeWalkStepIndex?: number | null;
 }) {
   const [expandedLegId, setExpandedLegId] = useState<string | null>(null);
 
@@ -369,11 +463,66 @@ export function VerticalTubeSpine({
               </div>
 
               {leg.mode === 'walking' ? (
-                <span className="text-xs text-[var(--wl-muted)]">
-                  {leg.distanceMetres
-                    ? `${formatDistanceMetres(leg.distanceMetres)} · ${leg.estimatedDurationMinutes}′`
-                    : `${leg.estimatedDurationMinutes}′ walk`}
-                </span>
+                <div className="flex flex-col gap-1">
+                  {leg.walkSteps && leg.walkSteps.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedLegId(stopsOpen ? null : leg.id)}
+                      className="flex w-fit max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-xs text-[var(--wl-muted)] hover:text-[var(--wl-text)]"
+                    >
+                      <span>
+                        {leg.distanceMetres
+                          ? `${formatDistanceMetres(leg.distanceMetres)} · ${leg.estimatedDurationMinutes}′`
+                          : `${leg.estimatedDurationMinutes}′ walk`}
+                        {` · ${leg.walkSteps.length} ${leg.walkSteps.length === 1 ? 'turn' : 'turns'}`}
+                      </span>
+                      {stopsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                    </button>
+                  ) : (
+                    <span className="text-xs text-[var(--wl-muted)]">
+                      {leg.distanceMetres
+                        ? `${formatDistanceMetres(leg.distanceMetres)} · ${leg.estimatedDurationMinutes}′`
+                        : `${leg.estimatedDurationMinutes}′ walk`}
+                    </span>
+                  )}
+
+                  {stopsOpen && leg.walkSteps && leg.walkSteps.length > 0 && (
+                    <ul className="my-1 flex flex-col gap-1.5 pl-0.5">
+                      {leg.walkSteps.map((step, stepIdx) => {
+                        const isCurStep = isActive && activeWalkStepIndex === stepIdx;
+                        return (
+                          <li
+                            key={`${leg.id}-turn-${stepIdx}`}
+                            className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs ${
+                              isCurStep
+                                ? 'bg-[var(--wl-gps-surface)] font-semibold text-[var(--wl-text)]'
+                                : 'text-[var(--wl-muted)]'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <WalkTurnIcon
+                                direction={step.turnDirection}
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  isCurStep ? 'text-[#0ea5e9]' : ''
+                                }`}
+                              />
+                              <span className="truncate">{step.description}</span>
+                            </span>
+                            {step.distanceMetres > 0 && (
+                              <span className="shrink-0 text-[11px] tabular-nums">
+                                {formatDistanceMetres(step.distanceMetres)}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               ) : (
                 <button
                   type="button"

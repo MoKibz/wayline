@@ -31,6 +31,7 @@ import type {
   DataFreshness,
   Disruption,
   Journey,
+  JourneyFare,
   JourneyLeg,
   JourneyPreferences,
   JourneyProgress,
@@ -44,6 +45,8 @@ import type {
   TransportArrival,
   TransportLine,
   TransportMode,
+  WalkTurnDirection,
+  WalkTurnStep,
 } from '@/domain/types';
 import { CACHE_TTL } from './cache';
 import {
@@ -433,6 +436,34 @@ interface RawTflDisambiguationOption {
   };
 }
 
+interface RawTflInstructionStep {
+  description?: string;
+  descriptionHeading?: string;
+  streetName?: string;
+  turnDirection?: string;
+  distance?: number;
+  cumulativeDistance?: number;
+  skyDirection?: number;
+  skyDirectionDescription?: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+interface RawTflFareComponent {
+  lowZone?: number;
+  highZone?: number;
+  cost?: number;
+  isHopperFare?: boolean;
+  chargeLevel?: string;
+  peak?: number;
+  offPeak?: number;
+}
+
+interface RawTflJourneyFare {
+  totalCost?: number;
+  fares?: RawTflFareComponent[];
+}
+
 interface RawTflJourneyLeg {
   duration?: number;
   distance?: number;
@@ -445,7 +476,7 @@ interface RawTflJourneyLeg {
   instruction?: {
     summary?: string;
     detailed?: string;
-    steps?: Array<{ description?: string; streetName?: string; skyDirectionDescription?: string }>;
+    steps?: RawTflInstructionStep[];
   };
   departurePoint?: RawTflMatchedStop;
   arrivalPoint?: RawTflMatchedStop;
@@ -482,6 +513,7 @@ interface RawTflJourney {
   startDateTime?: string;
   arrivalDateTime?: string;
   duration?: number;
+  fare?: RawTflJourneyFare;
   legs?: RawTflJourneyLeg[];
 }
 
@@ -1549,6 +1581,7 @@ function convertRawJourney(
       detailedSteps: (rl.instruction?.steps || [])
         .map((s) => s.description || s.streetName || '')
         .filter(Boolean),
+      walkSteps: mode === 'walking' ? parseTflWalkSteps(rl.instruction?.steps) : undefined,
       departureTime: depIso,
       arrivalTime: arrIso,
       scheduledDepartureTime: rl.scheduledDepartureTime,
@@ -1574,6 +1607,8 @@ function convertRawJourney(
       ? raw.duration
       : legs.reduce((sum, l) => sum + l.estimatedDurationMinutes, 0);
 
+  const fare = parseTflFare(raw.fare);
+
   return {
     id: journeyId,
     origin,
@@ -1594,6 +1629,7 @@ function convertRawJourney(
     hasUncertainStops: false,
     stepFreeCompliant: true,
     accessibilityNotes: [],
+    fare,
     freshness: {
       fetchedAt,
       lineStatusCheckedAt: null,
@@ -1602,6 +1638,139 @@ function convertRawJourney(
       isOfflineFallback: false,
       hasIncompleteDisruptionData: false,
     },
+  };
+}
+
+function normalizeTurnDirection(raw?: string): WalkTurnDirection {
+  switch ((raw || '').trim().toUpperCase()) {
+    case 'STRAIGHT':
+      return 'STRAIGHT';
+    case 'LEFT':
+      return 'LEFT';
+    case 'RIGHT':
+      return 'RIGHT';
+    case 'SLIGHT_LEFT':
+      return 'SLIGHT_LEFT';
+    case 'SLIGHT_RIGHT':
+      return 'SLIGHT_RIGHT';
+    case 'SHARP_LEFT':
+      return 'SHARP_LEFT';
+    case 'SHARP_RIGHT':
+      return 'SHARP_RIGHT';
+    case 'UTURN':
+    case 'U_TURN':
+      return 'UTURN';
+    default:
+      return 'UNKNOWN';
+  }
+}
+
+function parseTflWalkSteps(rawSteps?: RawTflInstructionStep[]): WalkTurnStep[] {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return [];
+  const parsed: WalkTurnStep[] = [];
+  for (const s of rawSteps) {
+    const distanceMetres =
+      typeof s.distance === 'number' && Number.isFinite(s.distance)
+        ? Math.max(0, Math.round(s.distance))
+        : 0;
+    const rawStreet = (s.streetName || '').replace(/\s+/g, ' ').trim();
+    const rawHeading = (s.descriptionHeading || '').replace(/\s+/g, ' ').trim();
+    const rawDesc = (s.description || '').replace(/\s+/g, ' ').trim();
+    const turnDirection = normalizeTurnDirection(s.turnDirection);
+
+    // Filter out tiny internal gate artifacts (e.g. "1 metres" unknown stub) when real street steps exist
+    if (distanceMetres <= 2 && turnDirection === 'UNKNOWN' && rawSteps.length > 1) {
+      continue;
+    }
+
+    const heading =
+      rawHeading ||
+      (turnDirection === 'LEFT'
+        ? 'Turn left'
+        : turnDirection === 'RIGHT'
+          ? 'Turn right'
+          : turnDirection === 'SLIGHT_LEFT'
+            ? 'Bear left'
+            : turnDirection === 'SLIGHT_RIGHT'
+              ? 'Bear right'
+              : turnDirection === 'SHARP_LEFT'
+                ? 'Sharp left'
+                : turnDirection === 'SHARP_RIGHT'
+                  ? 'Sharp right'
+                  : turnDirection === 'UTURN'
+                    ? 'Turn around'
+                    : 'Continue');
+
+    const fallbackStreet = rawDesc
+      .replace(/^(?:on\s+to|onto|along|towards)\s+/i, '')
+      .replace(/,?\s*(?:continue\s+)?for\s+\d+\s+metres?\.?$/i, '')
+      .trim();
+    const streetName =
+      rawStreet ||
+      (/^(?:for\s+\d+\s+metres?|\d+\s+metres?)$/i.test(fallbackStreet) ? '' : fallbackStreet);
+
+    const description = (() => {
+      if (!streetName) return heading;
+      if (heading.toLowerCase().includes(streetName.toLowerCase())) return heading;
+      if (/\b(along|onto|on to|towards|into|through)$/i.test(heading)) {
+        return `${heading} ${streetName}`;
+      }
+      if (/^enter\s+/i.test(streetName)) {
+        return streetName.charAt(0).toUpperCase() + streetName.slice(1);
+      }
+      return `${heading} onto ${streetName}`;
+    })();
+
+    const coords =
+      typeof s.latitude === 'number' &&
+      typeof s.longitude === 'number' &&
+      isValidCoordinates({ lat: s.latitude, lon: s.longitude })
+        ? { lat: s.latitude, lon: s.longitude }
+        : undefined;
+
+    parsed.push({
+      heading,
+      streetName,
+      description,
+      turnDirection,
+      distanceMetres,
+      cumulativeDistanceMetres:
+        typeof s.cumulativeDistance === 'number' && Number.isFinite(s.cumulativeDistance)
+          ? Math.round(s.cumulativeDistance)
+          : undefined,
+      skyDirection:
+        typeof s.skyDirection === 'number' && Number.isFinite(s.skyDirection)
+          ? Math.round(s.skyDirection)
+          : undefined,
+      coordinates: coords,
+    });
+  }
+  return parsed;
+}
+
+function parseTflFare(rawFare?: RawTflJourneyFare): JourneyFare | undefined {
+  if (!rawFare || typeof rawFare.totalCost !== 'number' || !Number.isFinite(rawFare.totalCost) || rawFare.totalCost <= 0) {
+    return undefined;
+  }
+  const totalCostPence = Math.round(rawFare.totalCost);
+  const formattedCost = `£${(totalCostPence / 100).toFixed(2)}`;
+  const components = Array.isArray(rawFare.fares) ? rawFare.fares : [];
+  const primary = components[0];
+  const zones = components
+    .flatMap((c) => [c.lowZone, c.highZone])
+    .filter((z): z is number => typeof z === 'number' && z > 0);
+  const peakSum = components.reduce((s, c) => s + (typeof c.peak === 'number' ? c.peak : 0), 0);
+  const offPeakSum = components.reduce((s, c) => s + (typeof c.offPeak === 'number' ? c.offPeak : 0), 0);
+
+  return {
+    totalCostPence,
+    formattedCost,
+    chargeLevel: primary?.chargeLevel?.trim() || undefined,
+    peakPence: peakSum > 0 ? Math.round(peakSum) : undefined,
+    offPeakPence: offPeakSum > 0 ? Math.round(offPeakSum) : undefined,
+    lowZone: zones.length > 0 ? Math.min(...zones) : undefined,
+    highZone: zones.length > 0 ? Math.max(...zones) : undefined,
+    isHopperFare: components.some((c) => Boolean(c.isHopperFare)),
   };
 }
 

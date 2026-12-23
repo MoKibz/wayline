@@ -13,12 +13,10 @@ val localProps = Properties().apply {
   }
 }
 
-val tflApiKey: String =
-  (localProps.getProperty("TFL_API_KEY")
-    ?: localProps.getProperty("TFL_APP_KEY")
-    ?: System.getenv("TFL_API_KEY")
-    ?: System.getenv("TFL_APP_KEY")
-    ?: "").trim()
+val waylineApiBaseUrl: String =
+  (localProps.getProperty("WAYLINE_API_BASE_URL")
+    ?: System.getenv("WAYLINE_API_BASE_URL")
+    ?: "https://wayline-wayline-vercel.vercel.app").trim().trimEnd('/')
 
 android {
   namespace = "uk.wayline.app"
@@ -32,13 +30,14 @@ android {
     versionName = "1.0.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    buildConfigField("String", "TFL_API_KEY", "\"${tflApiKey.replace("\"", "\\\"")}\"")
-    buildConfigField("String", "TFL_BASE_URL", "\"https://api.tfl.gov.uk\"")
+    // Security: never embed TFL_API_KEY inside client APKs; route through Wayline's gateway
+    buildConfigField("String", "WAYLINE_API_BASE_URL", "\"${waylineApiBaseUrl.replace("\"", "\\\"")}\"")
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

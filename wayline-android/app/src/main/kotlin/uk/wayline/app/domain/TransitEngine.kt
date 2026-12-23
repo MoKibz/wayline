@@ -269,21 +269,72 @@ object TransitEngine {
     )
   }
 
+  const val GPS_MAX_TRUSTED_ACCURACY_METRES = 45f
+  const val GPS_HIGH_CONFIDENCE_ACCURACY_METRES = 35f
+
   data class LiveGpsDecision(
     val updatedTrip: ActiveTripState,
     val phaseOrLegChanged: Boolean = false,
     val autoFinished: Boolean = false,
-    val triggerOffRouteReplan: Boolean = false
+    val triggerOffRouteReplan: Boolean = false,
+    val approachingAlightAlert: Boolean = false
   )
+
+  fun resolveActiveWalkStepIndex(
+    leg: JourneyLegModel,
+    gps: GeoPoint,
+    alongMetres: Int
+  ): Int? {
+    val steps = leg.walkSteps
+    if (steps.isEmpty()) return null
+    for (i in steps.indices) {
+      val step = steps[i]
+      val cum = step.cumulativeDistanceMetres
+      if (cum != null && cum > alongMetres + 14) return i
+      val pt = step.point
+      if (pt != null && i < steps.lastIndex) {
+        val nextPt = steps[i + 1].point
+        if (nextPt != null) {
+          val dHere = haversineMetres(gps, pt)
+          val dNext = haversineMetres(gps, nextPt)
+          if (dHere <= dNext && dHere <= 45) return i
+        }
+      }
+    }
+    return steps.lastIndex
+  }
 
   /**
    * Evaluates every 5–10s GPS update against the active journey:
-   * - Updates snapped position, travelled vs remaining route geometry, live remaining metres & stops
-   * - Auto-advances stage/leg when arriving at stops, boarding moving transit, or reaching destination
-   * - Flags persistent off-route deviations across 2 consecutive ticks for automatic rerouting
+   * - Rejects noisy Central London urban-canyon fixes (accuracy > 45m) from false stage jumps or off-route strikes
+   * - Updates snapped position, travelled vs remaining route geometry, live remaining metres, stops & active walk turn
+   * - Auto-advances stage/leg on high-confidence proximity, and triggers approaching-stop vibration alerts
+   * - Flags persistent off-route deviations across 2 consecutive high-confidence ticks for automatic rerouting
    */
-  fun evaluateLiveGpsUpdate(trip: ActiveTripState, gps: GeoPoint): LiveGpsDecision {
-    val leg = trip.currentLeg ?: return LiveGpsDecision(trip.copy(liveGps = gps))
+  fun evaluateLiveGpsUpdate(
+    trip: ActiveTripState,
+    gps: GeoPoint,
+    accuracyMetres: Float? = null,
+    speedMps: Float? = null
+  ): LiveGpsDecision {
+    val acc = accuracyMetres?.takeIf { it.isFinite() && it > 0f } ?: 15f
+    val accInt = acc.roundToInt()
+    val leg = trip.currentLeg ?: return LiveGpsDecision(
+      trip.copy(liveGps = gps, gpsAccuracyMetres = accInt, gpsLowAccuracy = acc > GPS_MAX_TRUSTED_ACCURACY_METRES)
+    )
+
+    // Urban-canyon noise rejection: never auto-advance or strike off-route on >45m error radius
+    if (acc > GPS_MAX_TRUSTED_ACCURACY_METRES) {
+      return LiveGpsDecision(
+        updatedTrip = trip.copy(
+          liveGps = gps,
+          gpsAccuracyMetres = accInt,
+          gpsLowAccuracy = true
+        )
+      )
+    }
+
+    val highConfidence = acc <= GPS_HIGH_CONFIDENCE_ACCURACY_METRES
     val nextLeg = trip.nextLeg
     val isLastLeg = trip.legIndex >= trip.journey.legs.lastIndex
 
@@ -293,10 +344,13 @@ object TransitEngine {
     val proj = projectPointOntoPolyline(gps, legPath)
     val legEnd = legPath.lastOrNull()
     val distToLegEnd = legEnd?.let { haversineMetres(gps, it) } ?: proj.remainingMetres
+    val activeWalkStepIdx = if (leg.mode == TransportMode.WALK) {
+      resolveActiveWalkStepIndex(leg, gps, proj.alongMetres)
+    } else null
 
-    // 1. Check final arrival
+    // 1. Check final arrival (high-confidence fix required)
     val finalPt = trip.journey.allPoints.lastOrNull() ?: trip.journey.destination.point
-    if (isLastLeg && finalPt != null && haversineMetres(gps, finalPt) <= 55) {
+    if (highConfidence && isLastLeg && finalPt != null && haversineMetres(gps, finalPt) <= 45) {
       return LiveGpsDecision(
         updatedTrip = trip.copy(
           liveGps = gps,
@@ -304,147 +358,183 @@ object TransitEngine {
           phase = TripPhase.ARRIVED,
           legProgressFraction = 1f,
           liveRemainingLegMetres = 0,
-          offRouteStrikes = 0
+          offRouteStrikes = 0,
+          gpsAccuracyMetres = accInt,
+          gpsLowAccuracy = false
         ),
         phaseOrLegChanged = true,
         autoFinished = true
       )
     }
 
-    // 2. Check automatic phase/leg transitions based on live GPS movement
-    when (trip.phase) {
-      TripPhase.WALKING -> {
-        if (distToLegEnd <= 55) {
-          if (nextLeg == null) {
-            return LiveGpsDecision(
-              updatedTrip = trip.copy(liveGps = gps, phase = TripPhase.ARRIVED, legProgressFraction = 1f),
-              phaseOrLegChanged = true,
-              autoFinished = true
-            )
-          }
-          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
-          return LiveGpsDecision(
-            updatedTrip = trip.copy(
-              legIndex = trip.legIndex + 1,
-              phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
-              liveGps = gps,
-              snappedPoint = nextProj.snappedPoint,
-              travelledLegPath = emptyList(),
-              remainingLegPath = nextProj.remainingPath,
-              liveRemainingLegMetres = nextProj.remainingMetres,
-              liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
-              legProgressFraction = 0f,
-              liveArrivals = emptyList(),
-              offRouteStrikes = 0
-            ),
-            phaseOrLegChanged = true
-          )
-        }
-        // If user already boarded next transit leg without tapping "At stop"
-        if (nextLeg != null && nextLeg.mode.isTransit && nextLeg.path.size >= 2) {
-          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
-          if (nextProj.crossTrackMetres <= 55 && nextProj.alongMetres >= 110) {
+    // 2. Check automatic phase/leg transitions based on high-confidence live GPS movement
+    if (highConfidence) {
+      when (trip.phase) {
+        TripPhase.WALKING -> {
+          if (distToLegEnd <= 45) {
+            if (nextLeg == null) {
+              return LiveGpsDecision(
+                updatedTrip = trip.copy(
+                  liveGps = gps,
+                  phase = TripPhase.ARRIVED,
+                  legProgressFraction = 1f,
+                  gpsAccuracyMetres = accInt,
+                  gpsLowAccuracy = false
+                ),
+                phaseOrLegChanged = true,
+                autoFinished = true
+              )
+            }
+            val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
             return LiveGpsDecision(
               updatedTrip = trip.copy(
                 legIndex = trip.legIndex + 1,
+                phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
+                liveGps = gps,
+                snappedPoint = nextProj.snappedPoint,
+                travelledLegPath = emptyList(),
+                remainingLegPath = nextProj.remainingPath,
+                liveRemainingLegMetres = nextProj.remainingMetres,
+                liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+                activeWalkStepIndex = if (nextLeg.mode == TransportMode.WALK && nextLeg.walkSteps.isNotEmpty()) 0 else null,
+                legProgressFraction = 0f,
+                liveArrivals = emptyList(),
+                offRouteStrikes = 0,
+                gpsAccuracyMetres = accInt,
+                gpsLowAccuracy = false
+              ),
+              phaseOrLegChanged = true
+            )
+          }
+          // If user already boarded next transit leg without tapping "At stop"
+          if (nextLeg != null && nextLeg.mode.isTransit && nextLeg.path.size >= 2) {
+            val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+            val boardThresholdAlong = if ((speedMps ?: 0f) >= 3.0f) 90 else 125
+            if (nextProj.crossTrackMetres <= 50 && nextProj.alongMetres >= boardThresholdAlong) {
+              return LiveGpsDecision(
+                updatedTrip = trip.copy(
+                  legIndex = trip.legIndex + 1,
+                  phase = TripPhase.ON_BOARD,
+                  liveGps = gps,
+                  snappedPoint = nextProj.snappedPoint,
+                  travelledLegPath = nextProj.travelledPath,
+                  remainingLegPath = nextProj.remainingPath,
+                  liveRemainingLegMetres = nextProj.remainingMetres,
+                  liveRemainingStops = countRemainingStops(nextLeg, nextProj.alongMetres),
+                  activeWalkStepIndex = null,
+                  legProgressFraction = nextProj.progressFraction,
+                  liveArrivals = emptyList(),
+                  offRouteStrikes = 0,
+                  gpsAccuracyMetres = accInt,
+                  gpsLowAccuracy = false
+                ),
+                phaseOrLegChanged = true
+              )
+            }
+          }
+        }
+
+        TripPhase.AT_STOP -> {
+          val boardThresholdAlong = if ((speedMps ?: 0f) >= 3.0f) 85 else 120
+          if (proj.crossTrackMetres <= 65 && proj.alongMetres >= boardThresholdAlong) {
+            return LiveGpsDecision(
+              updatedTrip = trip.copy(
                 phase = TripPhase.ON_BOARD,
                 liveGps = gps,
-                snappedPoint = nextProj.snappedPoint,
-                travelledLegPath = nextProj.travelledPath,
-                remainingLegPath = nextProj.remainingPath,
-                liveRemainingLegMetres = nextProj.remainingMetres,
-                liveRemainingStops = countRemainingStops(nextLeg, nextProj.alongMetres),
-                legProgressFraction = nextProj.progressFraction,
-                liveArrivals = emptyList(),
-                offRouteStrikes = 0
+                snappedPoint = proj.snappedPoint,
+                travelledLegPath = proj.travelledPath,
+                remainingLegPath = proj.remainingPath,
+                liveRemainingLegMetres = proj.remainingMetres,
+                liveRemainingStops = countRemainingStops(leg, proj.alongMetres),
+                activeWalkStepIndex = null,
+                legProgressFraction = proj.progressFraction,
+                offRouteStrikes = 0,
+                gpsAccuracyMetres = accInt,
+                gpsLowAccuracy = false
               ),
               phaseOrLegChanged = true
             )
           }
         }
-      }
 
-      TripPhase.AT_STOP -> {
-        if (proj.crossTrackMetres <= 90 && proj.alongMetres >= 95) {
-          return LiveGpsDecision(
-            updatedTrip = trip.copy(
-              phase = TripPhase.ON_BOARD,
-              liveGps = gps,
-              snappedPoint = proj.snappedPoint,
-              travelledLegPath = proj.travelledPath,
-              remainingLegPath = proj.remainingPath,
-              liveRemainingLegMetres = proj.remainingMetres,
-              liveRemainingStops = countRemainingStops(leg, proj.alongMetres),
-              legProgressFraction = proj.progressFraction,
-              offRouteStrikes = 0
-            ),
-            phaseOrLegChanged = true
-          )
-        }
-      }
-
-      TripPhase.ON_BOARD -> {
-        if (distToLegEnd <= 70) {
-          if (nextLeg == null) {
-            return LiveGpsDecision(
-              updatedTrip = trip.copy(liveGps = gps, phase = TripPhase.ARRIVED, legProgressFraction = 1f),
-              phaseOrLegChanged = true,
-              autoFinished = true
-            )
-          }
-          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
-          return LiveGpsDecision(
-            updatedTrip = trip.copy(
-              legIndex = trip.legIndex + 1,
-              phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
-              liveGps = gps,
-              snappedPoint = nextProj.snappedPoint,
-              travelledLegPath = emptyList(),
-              remainingLegPath = nextProj.remainingPath,
-              liveRemainingLegMetres = nextProj.remainingMetres,
-              liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
-              legProgressFraction = 0f,
-              liveArrivals = emptyList(),
-              offRouteStrikes = 0
-            ),
-            phaseOrLegChanged = true
-          )
-        }
-        // Check if user alighted and moved onto the next walking/transit leg
-        if (nextLeg != null && nextLeg.path.size >= 2 && proj.progressFraction > 0.72f) {
-          val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
-          if (nextProj.crossTrackMetres <= 45 && nextProj.alongMetres >= 75) {
+        TripPhase.ON_BOARD -> {
+          if (distToLegEnd <= 65) {
+            if (nextLeg == null) {
+              return LiveGpsDecision(
+                updatedTrip = trip.copy(
+                  liveGps = gps,
+                  phase = TripPhase.ARRIVED,
+                  legProgressFraction = 1f,
+                  gpsAccuracyMetres = accInt,
+                  gpsLowAccuracy = false
+                ),
+                phaseOrLegChanged = true,
+                autoFinished = true
+              )
+            }
+            val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
             return LiveGpsDecision(
               updatedTrip = trip.copy(
                 legIndex = trip.legIndex + 1,
-                phase = if (nextLeg.mode.isTransit) TripPhase.ON_BOARD else TripPhase.WALKING,
+                phase = if (nextLeg.mode.isTransit) TripPhase.AT_STOP else TripPhase.WALKING,
                 liveGps = gps,
                 snappedPoint = nextProj.snappedPoint,
-                travelledLegPath = nextProj.travelledPath,
+                travelledLegPath = emptyList(),
                 remainingLegPath = nextProj.remainingPath,
                 liveRemainingLegMetres = nextProj.remainingMetres,
-                liveRemainingStops = if (nextLeg.mode.isTransit) countRemainingStops(nextLeg, nextProj.alongMetres) else null,
-                legProgressFraction = nextProj.progressFraction,
+                liveRemainingStops = if (nextLeg.mode.isTransit) nextLeg.intermediateStops.size + 1 else null,
+                activeWalkStepIndex = if (nextLeg.mode == TransportMode.WALK && nextLeg.walkSteps.isNotEmpty()) 0 else null,
+                legProgressFraction = 0f,
                 liveArrivals = emptyList(),
-                offRouteStrikes = 0
+                offRouteStrikes = 0,
+                gpsAccuracyMetres = accInt,
+                gpsLowAccuracy = false
               ),
               phaseOrLegChanged = true
             )
           }
+          // Check if user alighted and moved onto the next walking/transit leg
+          if (nextLeg != null && nextLeg.path.size >= 2 && proj.progressFraction > 0.72f) {
+            val nextProj = projectPointOntoPolyline(gps, nextLeg.path)
+            if (nextProj.crossTrackMetres <= 45 && nextProj.alongMetres >= 75) {
+              return LiveGpsDecision(
+                updatedTrip = trip.copy(
+                  legIndex = trip.legIndex + 1,
+                  phase = if (nextLeg.mode.isTransit) TripPhase.ON_BOARD else TripPhase.WALKING,
+                  liveGps = gps,
+                  snappedPoint = nextProj.snappedPoint,
+                  travelledLegPath = nextProj.travelledPath,
+                  remainingLegPath = nextProj.remainingPath,
+                  liveRemainingLegMetres = nextProj.remainingMetres,
+                  liveRemainingStops = if (nextLeg.mode.isTransit) countRemainingStops(nextLeg, nextProj.alongMetres) else null,
+                  activeWalkStepIndex = if (nextLeg.mode == TransportMode.WALK) resolveActiveWalkStepIndex(nextLeg, gps, nextProj.alongMetres) else null,
+                  legProgressFraction = nextProj.progressFraction,
+                  liveArrivals = emptyList(),
+                  offRouteStrikes = 0,
+                  gpsAccuracyMetres = accInt,
+                  gpsLowAccuracy = false
+                ),
+                phaseOrLegChanged = true
+              )
+            }
+          }
         }
+
+        TripPhase.ARRIVED -> Unit
       }
-
-      TripPhase.ARRIVED -> Unit
     }
 
-    // 3. Check off-route deviation threshold
+    // 3. Accuracy-buffered off-route deviation threshold
     val boardPt = legPath.firstOrNull()
-    val isOffRoute = when (trip.phase) {
-      TripPhase.WALKING -> proj.crossTrackMetres > 140
-      TripPhase.AT_STOP -> (boardPt != null && haversineMetres(gps, boardPt) > 190) && proj.crossTrackMetres > 155
-      TripPhase.ON_BOARD -> proj.crossTrackMetres > 340
-      TripPhase.ARRIVED -> false
-    }
+    val accuracyBuffer = (acc * 0.5f).roundToInt()
+    val isOffRoute = if (highConfidence) {
+      when (trip.phase) {
+        TripPhase.WALKING -> proj.crossTrackMetres > 145 + accuracyBuffer
+        TripPhase.AT_STOP -> (boardPt != null && haversineMetres(gps, boardPt) > 190 + accuracyBuffer) && proj.crossTrackMetres > 160 + accuracyBuffer
+        TripPhase.ON_BOARD -> proj.crossTrackMetres > 350 + accuracyBuffer
+        TripPhase.ARRIVED -> false
+      }
+    } else false
     val nextStrikes = if (isOffRoute) trip.offRouteStrikes + 1 else 0
 
     val remStops = if (leg.mode.isTransit) countRemainingStops(leg, proj.alongMetres) else null
@@ -452,6 +542,14 @@ object TransitEngine {
       TripPhase.AT_STOP -> boardPt?.let { haversineMetres(gps, it) } ?: 0
       else -> proj.remainingMetres
     }
+
+    // 4. Fire approaching-alighting-stop lock-screen alert once per transit leg (~1 stop / <=240m ahead)
+    val shouldAlertAlight = highConfidence &&
+      trip.phase == TripPhase.ON_BOARD &&
+      leg.mode.isTransit &&
+      trip.alertedApproachingLegIndex != trip.legIndex &&
+      proj.progressFraction >= 0.45f &&
+      ((remStops != null && remStops <= 1) || distToLegEnd <= 240)
 
     return LiveGpsDecision(
       updatedTrip = trip.copy(
@@ -461,10 +559,15 @@ object TransitEngine {
         remainingLegPath = proj.remainingPath,
         liveRemainingLegMetres = remMetres,
         liveRemainingStops = remStops,
+        activeWalkStepIndex = activeWalkStepIdx,
         legProgressFraction = if (trip.phase == TripPhase.AT_STOP) 0f else proj.progressFraction,
-        offRouteStrikes = nextStrikes
+        offRouteStrikes = nextStrikes,
+        gpsAccuracyMetres = accInt,
+        gpsLowAccuracy = false,
+        alertedApproachingLegIndex = if (shouldAlertAlight) trip.legIndex else trip.alertedApproachingLegIndex
       ),
-      triggerOffRouteReplan = nextStrikes >= 2
+      triggerOffRouteReplan = nextStrikes >= 2,
+      approachingAlightAlert = shouldAlertAlight
     )
   }
 

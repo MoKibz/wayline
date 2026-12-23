@@ -213,6 +213,39 @@ export interface ObstacleInfo {
   position?: string;
 }
 
+export type WalkTurnDirection =
+  | 'STRAIGHT'
+  | 'LEFT'
+  | 'RIGHT'
+  | 'SLIGHT_LEFT'
+  | 'SLIGHT_RIGHT'
+  | 'SHARP_LEFT'
+  | 'SHARP_RIGHT'
+  | 'UTURN'
+  | 'UNKNOWN';
+
+export interface WalkTurnStep {
+  heading: string;
+  streetName: string;
+  description: string;
+  turnDirection: WalkTurnDirection;
+  distanceMetres: number;
+  cumulativeDistanceMetres?: number;
+  skyDirection?: number;
+  coordinates?: Coordinates;
+}
+
+export interface JourneyFare {
+  totalCostPence: number;
+  formattedCost: string;
+  chargeLevel?: string;
+  peakPence?: number;
+  offPeakPence?: number;
+  lowZone?: number;
+  highZone?: number;
+  isHopperFare?: boolean;
+}
+
 export interface JourneyLeg {
   id: string;
   mode: TransportMode;
@@ -230,6 +263,7 @@ export interface JourneyLeg {
   towards?: string;
   instructionSummary: string;
   detailedSteps: string[];
+  walkSteps?: WalkTurnStep[];
   departureTime: string;
   arrivalTime: string;
   scheduledDepartureTime?: string;
@@ -271,6 +305,7 @@ export interface Journey {
   hasUncertainStops: boolean;
   stepFreeCompliant: boolean;
   accessibilityNotes: string[];
+  fare?: JourneyFare;
   freshness: DataFreshness;
   comparisonWithRecommended?: AlternativeComparison;
 }
@@ -294,14 +329,16 @@ export interface JourneyProgress {
   phase: JourneyStagePhase;
   completedLegIndices: number[];
   lastConfirmedStop?: Location;
-  lastKnownGps?: Coordinates & { accuracy: number; timestamp: number };
+  lastKnownGps?: Coordinates & { accuracy: number; timestamp: number; speedMps?: number; headingDeg?: number };
   snappedPoint?: Coordinates;
   travelledLegCoords?: [number, number][];
   remainingLegCoords?: [number, number][];
   liveRemainingMetres?: number;
   liveRemainingStops?: number;
+  activeWalkStepIndex?: number;
   legProgressFraction?: number;
   offRouteStrikes?: number;
+  gpsLowAccuracy?: boolean;
   startedAt: string;
   completedAt?: string;
   confirmations: Array<{

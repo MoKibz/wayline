@@ -79,6 +79,7 @@ export interface WaylineState {
 
   // Live GPS & Map Control State (1:1 parity with Wayline Android)
   liveGps: Coordinates | null;
+  liveHeadingDeg: number | null;
   gpsOutsideLondon: boolean;
   hasLocationPermission: boolean;
   customOriginOverride: boolean;
@@ -105,7 +106,10 @@ export interface WaylineState {
   setOrigin: (origin: Location | null, manualOverride?: boolean) => void;
   setDestination: (destination: Location | null) => void;
   swapEndpoints: () => void;
-  onLiveGpsCoordinate: (coords: Coordinates & { accuracy?: number }) => void;
+  onLiveGpsCoordinate: (
+    coords: Coordinates & { accuracy?: number; speedMps?: number; headingDeg?: number }
+  ) => void;
+  setLiveHeading: (deg: number | null) => void;
   setLocationPermission: (granted: boolean) => void;
   setCustomOriginOverride: (override: boolean) => void;
   useLiveOrigin: () => void;
@@ -187,6 +191,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   completionSummary: null,
 
   liveGps: null,
+  liveHeadingDeg: null,
   gpsOutsideLondon: false,
   hasLocationPermission: false,
   customOriginOverride: false,
@@ -268,6 +273,8 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   },
 
   setLocationPermission: (hasLocationPermission) => set({ hasLocationPermission }),
+
+  setLiveHeading: (liveHeadingDeg) => set({ liveHeadingDeg }),
 
   setCustomOriginOverride: (customOriginOverride) => set({ customOriginOverride }),
 

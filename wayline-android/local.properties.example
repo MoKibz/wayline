@@ -1,6 +1,8 @@
-# Copy to local.properties (never commit local.properties)
-sdk.dir=C:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
+# Copy to local.properties (which is gitignored) and configure your local SDK path.
+# TFL_API_KEY is NO LONGER embedded in the Android APK — Android routes securely
+# through the Wayline Backend Gateway (Vercel) where TFL_API_KEY lives server-side.
+sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
 
-# Optional TfL Unified API subscription key (500 req/min tier from https://api-portal.tfl.gov.uk/)
-# Leave empty to use TfL's anonymous open tier.
-TFL_API_KEY=
+# Optional override for local backend development (Android emulator host loopback):
+# WAYLINE_API_BASE_URL=http://10.0.2.2:3000
+WAYLINE_API_BASE_URL=https://wayline-wayline-vercel.vercel.app

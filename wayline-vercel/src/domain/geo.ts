@@ -333,6 +333,38 @@ function countRemainingStopsForLeg(leg: JourneyLeg, alongMetres: number): number
   return Math.max(1, ahead + 1);
 }
 
+export const GPS_MAX_TRUSTED_ACCURACY_METRES = 45;
+export const GPS_HIGH_CONFIDENCE_ACCURACY_METRES = 35;
+
+/**
+ * Resolves the active upcoming walking turn step from the user's progress along the leg.
+ */
+export function resolveActiveWalkStepIndex(
+  leg: JourneyLeg,
+  gps: Coordinates,
+  alongMetres: number
+): number | undefined {
+  const steps = leg.walkSteps;
+  if (!steps || steps.length === 0) return undefined;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const cum = step.cumulativeDistanceMetres;
+    if (typeof cum === 'number' && cum > alongMetres + 14) {
+      return i;
+    }
+    if (step.coordinates && i < steps.length - 1) {
+      const nextStep = steps[i + 1];
+      if (nextStep.coordinates) {
+        const dHere = haversineMetres(gps, step.coordinates);
+        const dNext = haversineMetres(gps, nextStep.coordinates);
+        if (dHere <= dNext && dHere <= 45) return i;
+      }
+    }
+  }
+  return steps.length - 1;
+}
+
 export interface LiveProgressDecision {
   nextProgress: JourneyProgress;
   phaseOrLegChanged: boolean;
@@ -342,30 +374,53 @@ export interface LiveProgressDecision {
 
 /**
  * Evaluates every 5–10s live GPS reading against the active journey:
- * splits travelled vs remaining route, updates remaining metres & stops,
- * auto-advances stages on proximity, and flags persistent off-route deviations.
+ * - Rejects noisy urban-canyon fixes (accuracy > 45m) from triggering false stage jumps or off-route reroutes
+ * - Splits travelled vs remaining route, updates remaining metres, stops, and active walking turn step
+ * - Auto-advances stages on high-confidence proximity, and flags persistent off-route deviations
  */
 export function evaluateLiveGpsProgress(
   journey: Journey,
   progress: JourneyProgress,
-  gps: Coordinates & { accuracy?: number }
+  gps: Coordinates & { accuracy?: number; speedMps?: number; headingDeg?: number }
 ): LiveProgressDecision {
   const leg = journey.legs[progress.currentLegIndex];
+  const accuracy =
+    typeof gps.accuracy === 'number' && Number.isFinite(gps.accuracy) && gps.accuracy > 0
+      ? Math.round(gps.accuracy)
+      : 15;
   const gpsStamp = {
     lat: gps.lat,
     lon: gps.lon,
-    accuracy: gps.accuracy ?? 15,
+    accuracy,
     timestamp: Date.now(),
+    ...(typeof gps.speedMps === 'number' && Number.isFinite(gps.speedMps) ? { speedMps: gps.speedMps } : {}),
+    ...(typeof gps.headingDeg === 'number' && Number.isFinite(gps.headingDeg) ? { headingDeg: gps.headingDeg } : {}),
   };
   if (!leg) {
     return {
-      nextProgress: { ...progress, lastKnownGps: gpsStamp },
+      nextProgress: { ...progress, lastKnownGps: gpsStamp, gpsLowAccuracy: accuracy > GPS_MAX_TRUSTED_ACCURACY_METRES },
       phaseOrLegChanged: false,
       autoFinished: false,
       triggerOffRouteReplan: false,
     };
   }
 
+  // Urban-canyon noise rejection: keep the coarse GPS stamp for display,
+  // but never auto-advance stages or accumulate off-route strikes on >45m error circles.
+  if (accuracy > GPS_MAX_TRUSTED_ACCURACY_METRES) {
+    return {
+      nextProgress: {
+        ...progress,
+        lastKnownGps: gpsStamp,
+        gpsLowAccuracy: true,
+      },
+      phaseOrLegChanged: false,
+      autoFinished: false,
+      triggerOffRouteReplan: false,
+    };
+  }
+
+  const highConfidence = accuracy <= GPS_HIGH_CONFIDENCE_ACCURACY_METRES;
   const nextLeg = journey.legs[progress.currentLegIndex + 1];
   const isLastLeg = progress.currentLegIndex >= journey.legs.length - 1;
   const legCoords = leg.geometry.coordinates;
@@ -374,13 +429,15 @@ export function evaluateLiveGpsProgress(
   const distToLegEnd = legEndCoord
     ? haversineMetres(gps, { lat: legEndCoord[1], lon: legEndCoord[0] })
     : proj.remainingMetres;
+  const activeWalkStepIndex =
+    leg.mode === 'walking' ? resolveActiveWalkStepIndex(leg, gps, proj.alongMetres) : undefined;
 
-  // 1. Check final destination arrival
+  // 1. Check final destination arrival (requires high-confidence fix)
   const finalCoord = journey.geometry.coordinates[journey.geometry.coordinates.length - 1];
   const finalPt = finalCoord
     ? { lat: finalCoord[1], lon: finalCoord[0] }
     : journey.destination.coordinates;
-  if (isLastLeg && finalPt && haversineMetres(gps, finalPt) <= 55) {
+  if (highConfidence && isLastLeg && finalPt && haversineMetres(gps, finalPt) <= 45) {
     return {
       nextProgress: {
         ...progress,
@@ -391,6 +448,7 @@ export function evaluateLiveGpsProgress(
         legProgressFraction: 1,
         liveRemainingMetres: 0,
         offRouteStrikes: 0,
+        gpsLowAccuracy: false,
       },
       phaseOrLegChanged: true,
       autoFinished: true,
@@ -398,9 +456,9 @@ export function evaluateLiveGpsProgress(
     };
   }
 
-  // 2. Check automatic phase/leg advancement
-  if (progress.phase === 'walking_leg' || progress.phase === 'walk_to_stop') {
-    if (distToLegEnd <= 55) {
+  // 2. Check automatic phase/leg advancement (high-confidence fixes only)
+  if (highConfidence && (progress.phase === 'walking_leg' || progress.phase === 'walk_to_stop')) {
+    if (distToLegEnd <= 45) {
       if (!nextLeg) {
         return {
           nextProgress: {
@@ -410,6 +468,7 @@ export function evaluateLiveGpsProgress(
             lastKnownGps: gpsStamp,
             legProgressFraction: 1,
             liveRemainingMetres: 0,
+            gpsLowAccuracy: false,
           },
           phaseOrLegChanged: true,
           autoFinished: true,
@@ -429,8 +488,10 @@ export function evaluateLiveGpsProgress(
           remainingLegCoords: nextProj.remainingCoords,
           liveRemainingMetres: nextProj.remainingMetres,
           liveRemainingStops: nextLeg.mode !== 'walking' ? nextLeg.intermediateStops.length + 1 : undefined,
+          activeWalkStepIndex: nextLeg.mode === 'walking' ? 0 : undefined,
           legProgressFraction: 0,
           offRouteStrikes: 0,
+          gpsLowAccuracy: false,
         },
         phaseOrLegChanged: true,
         autoFinished: false,
@@ -440,7 +501,8 @@ export function evaluateLiveGpsProgress(
 
     if (nextLeg && nextLeg.mode !== 'walking' && nextLeg.geometry.coordinates.length >= 2) {
       const nextProj = projectPointOntoPolyline(gps, nextLeg.geometry.coordinates);
-      if (nextProj.crossTrackMetres <= 55 && nextProj.alongMetres >= 110) {
+      const boardingThresholdAlong = (gps.speedMps ?? 0) >= 3.0 ? 90 : 125;
+      if (nextProj.crossTrackMetres <= 50 && nextProj.alongMetres >= boardingThresholdAlong) {
         return {
           nextProgress: {
             ...progress,
@@ -453,8 +515,10 @@ export function evaluateLiveGpsProgress(
             remainingLegCoords: nextProj.remainingCoords,
             liveRemainingMetres: nextProj.remainingMetres,
             liveRemainingStops: countRemainingStopsForLeg(nextLeg, nextProj.alongMetres),
+            activeWalkStepIndex: undefined,
             legProgressFraction: nextProj.progressFraction,
             offRouteStrikes: 0,
+            gpsLowAccuracy: false,
           },
           phaseOrLegChanged: true,
           autoFinished: false,
@@ -462,8 +526,9 @@ export function evaluateLiveGpsProgress(
         };
       }
     }
-  } else if (progress.phase === 'wait_to_board') {
-    if (proj.crossTrackMetres <= 90 && proj.alongMetres >= 95) {
+  } else if (highConfidence && progress.phase === 'wait_to_board') {
+    const boardingThresholdAlong = (gps.speedMps ?? 0) >= 3.0 ? 85 : 120;
+    if (proj.crossTrackMetres <= 65 && proj.alongMetres >= boardingThresholdAlong) {
       return {
         nextProgress: {
           ...progress,
@@ -474,16 +539,18 @@ export function evaluateLiveGpsProgress(
           remainingLegCoords: proj.remainingCoords,
           liveRemainingMetres: proj.remainingMetres,
           liveRemainingStops: countRemainingStopsForLeg(leg, proj.alongMetres),
+          activeWalkStepIndex: undefined,
           legProgressFraction: proj.progressFraction,
           offRouteStrikes: 0,
+          gpsLowAccuracy: false,
         },
         phaseOrLegChanged: true,
         autoFinished: false,
         triggerOffRouteReplan: false,
       };
     }
-  } else if (progress.phase === 'in_transit') {
-    if (distToLegEnd <= 70) {
+  } else if (highConfidence && progress.phase === 'in_transit') {
+    if (distToLegEnd <= 65) {
       if (!nextLeg) {
         return {
           nextProgress: {
@@ -493,6 +560,7 @@ export function evaluateLiveGpsProgress(
             lastKnownGps: gpsStamp,
             legProgressFraction: 1,
             liveRemainingMetres: 0,
+            gpsLowAccuracy: false,
           },
           phaseOrLegChanged: true,
           autoFinished: true,
@@ -512,8 +580,10 @@ export function evaluateLiveGpsProgress(
           remainingLegCoords: nextProj.remainingCoords,
           liveRemainingMetres: nextProj.remainingMetres,
           liveRemainingStops: nextLeg.mode !== 'walking' ? nextLeg.intermediateStops.length + 1 : undefined,
+          activeWalkStepIndex: nextLeg.mode === 'walking' ? 0 : undefined,
           legProgressFraction: 0,
           offRouteStrikes: 0,
+          gpsLowAccuracy: false,
         },
         phaseOrLegChanged: true,
         autoFinished: false,
@@ -522,19 +592,21 @@ export function evaluateLiveGpsProgress(
     }
   }
 
-  // 3. Persistent off-route deviation strikes
+  // 3. Accuracy-buffered persistent off-route deviation strikes
   const boardCoord = legCoords[0];
   const distToBoard = boardCoord
     ? haversineMetres(gps, { lat: boardCoord[1], lon: boardCoord[0] })
     : 0;
-  const isOffRoute =
-    progress.phase === 'walking_leg' || progress.phase === 'walk_to_stop'
-      ? proj.crossTrackMetres > 145
+  const accuracyBuffer = Math.round(accuracy * 0.5);
+  const isOffRoute = highConfidence
+    ? progress.phase === 'walking_leg' || progress.phase === 'walk_to_stop'
+      ? proj.crossTrackMetres > 145 + accuracyBuffer
       : progress.phase === 'wait_to_board'
-        ? distToBoard > 190 && proj.crossTrackMetres > 160
+        ? distToBoard > 190 + accuracyBuffer && proj.crossTrackMetres > 160 + accuracyBuffer
         : progress.phase === 'in_transit'
-          ? proj.crossTrackMetres > 350
-          : false;
+          ? proj.crossTrackMetres > 350 + accuracyBuffer
+          : false
+    : false;
 
   const nextStrikes = isOffRoute ? (progress.offRouteStrikes ?? 0) + 1 : 0;
 
@@ -548,8 +620,10 @@ export function evaluateLiveGpsProgress(
       liveRemainingMetres: progress.phase === 'wait_to_board' ? distToBoard : proj.remainingMetres,
       liveRemainingStops:
         leg.mode !== 'walking' ? countRemainingStopsForLeg(leg, proj.alongMetres) : undefined,
+      activeWalkStepIndex,
       legProgressFraction: progress.phase === 'wait_to_board' ? 0 : proj.progressFraction,
       offRouteStrikes: nextStrikes,
+      gpsLowAccuracy: false,
     },
     phaseOrLegChanged: false,
     autoFinished: false,

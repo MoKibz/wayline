@@ -2,6 +2,7 @@ package uk.wayline.app.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -128,7 +129,9 @@ import uk.wayline.app.domain.ThemeMode
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
 import uk.wayline.app.domain.TripPhase
+import uk.wayline.app.ui.components.ActiveWalkTurnStrip
 import uk.wayline.app.ui.components.ClosureDetourStrip
+import uk.wayline.app.ui.components.FareBadge
 import uk.wayline.app.ui.components.LineColorPill
 import uk.wayline.app.ui.components.LondonStopDisc
 import uk.wayline.app.ui.components.ModeColorDots
@@ -170,9 +173,11 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
   val gpsPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
   ) { grants ->
-    val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-    viewModel.onLocationPermissionResult(ok)
+    val fineGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarseGranted = grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    viewModel.onLocationPermissionResult(fineGranted || coarseGranted)
   }
 
   LaunchedEffect(Unit) {
@@ -180,15 +185,24 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       PackageManager.PERMISSION_GRANTED
     val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
       PackageManager.PERMISSION_GRANTED
+    val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+      PackageManager.PERMISSION_GRANTED
+
     if (fine || coarse) {
       viewModel.onLocationPermissionResult(true)
+      if (needsNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gpsPermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+      }
     } else {
-      gpsPermissionLauncher.launch(
-        arrayOf(
-          Manifest.permission.ACCESS_FINE_LOCATION,
-          Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-      )
+      val perms = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }.toTypedArray()
+      gpsPermissionLauncher.launch(perms)
     }
   }
 
@@ -228,6 +242,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       activeTrip = state.activeTrip,
       mutedPreviousPath = state.activeTrip?.previousMutedPath.orEmpty(),
       liveGps = state.liveGps,
+      liveHeadingDeg = state.liveHeadingDeg,
       followUser = state.followUser,
       is3D = state.is3D,
       isDark = palette.isDark,
@@ -1620,6 +1635,8 @@ private fun RoutePreviewDock(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+          FareBadge(fare = journey.fare, compact = true)
+
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(9.dp))
@@ -2032,6 +2049,40 @@ private fun ActiveTurnHud(
         }
       }
 
+      // Live street-level walking turn-by-turn banner
+      if (leg.mode == TransportMode.WALK && leg.walkSteps.isNotEmpty()) {
+        val stepIdx = (trip.activeWalkStepIndex ?: 0).coerceIn(0, leg.walkSteps.lastIndex)
+        ActiveWalkTurnStrip(
+          step = leg.walkSteps[stepIdx],
+          nextStep = leg.walkSteps.getOrNull(stepIdx + 1)
+        )
+      }
+
+      // Urban-canyon weak GPS banner when accuracy > 45m
+      if (trip.gpsLowAccuracy && trip.gpsAccuracyMetres != null) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.warnSurface)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = StatusWarn,
+            modifier = Modifier.size(14.dp)
+          )
+          Text(
+            text = "Weak GPS (±${trip.gpsAccuracyMetres}m) · confirm steps manually if underground",
+            style = MaterialTheme.typography.labelSmall,
+            color = StatusWarn
+          )
+        }
+      }
+
       ProportionalJourneyBar(
         journey = trip.journey,
         activeLegIndex = trip.legIndex,
@@ -2119,7 +2170,8 @@ private fun ActiveTurnHud(
 
           VerticalTubeSpine(
             legs = trip.journey.legs,
-            activeLegIndex = trip.legIndex
+            activeLegIndex = trip.legIndex,
+            activeWalkStepIndex = trip.activeWalkStepIndex
           )
         }
       }
@@ -2377,11 +2429,17 @@ private fun AlternativesSheet(
                 color = palette.subtle
               )
             }
-            Text(
-              text = alt.deltaLabel.ifBlank { alt.tag },
-              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-              color = palette.text
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              FareBadge(fare = alt.fare, compact = true)
+              Text(
+                text = alt.deltaLabel.ifBlank { alt.tag },
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.text
+              )
+            }
           }
 
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

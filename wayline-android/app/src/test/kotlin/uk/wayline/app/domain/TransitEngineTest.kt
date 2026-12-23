@@ -326,4 +326,100 @@ class TransitEngineTest {
     assertTrue(eval.isMajor)
     assertFalse(eval.blocksLeg)
   }
+
+  @Test
+  fun `rejects noisy urban-canyon GPS fixes, advances walking turn steps, and fires approaching-stop alert`() {
+    val walkLeg = JourneyLegModel(
+      id = "walk-turns",
+      mode = TransportMode.WALK,
+      lineId = "",
+      lineLabel = "Walk",
+      colorHex = 0xFF8E95A2,
+      fromName = "Start",
+      toName = "Waterloo",
+      departTime = "2026-12-23T10:00:00Z",
+      arriveTime = "2026-12-23T10:06:00Z",
+      durationMinutes = 6,
+      distanceMetres = 420,
+      path = listOf(
+        GeoPoint(51.5045, -0.1128),
+        GeoPoint(51.50396, -0.1141),
+        GeoPoint(51.50232, -0.11633)
+      ),
+      walkSteps = listOf(
+        WalkTurnStep(
+          heading = "Turn left",
+          streetName = "York Road",
+          description = "Turn left onto York Road",
+          turnDirection = WalkTurnDirection.LEFT,
+          distanceMetres = 180,
+          cumulativeDistanceMetres = 180,
+          point = GeoPoint(51.50396, -0.1141)
+        ),
+        WalkTurnStep(
+          heading = "Turn right",
+          streetName = "Leake Street",
+          description = "Turn right onto Leake Street",
+          turnDirection = WalkTurnDirection.RIGHT,
+          distanceMetres = 240,
+          cumulativeDistanceMetres = 420,
+          point = GeoPoint(51.50232, -0.11633)
+        )
+      )
+    )
+    val tubeLeg = JourneyLegModel(
+      id = "tube-1",
+      mode = TransportMode.TUBE,
+      lineId = "bakerloo",
+      lineLabel = "Bakerloo",
+      colorHex = 0xFFB26300,
+      fromName = "Waterloo",
+      toName = "Oxford Circus",
+      departTime = "2026-12-23T10:06:00Z",
+      arriveTime = "2026-12-23T10:15:00Z",
+      durationMinutes = 9,
+      path = listOf(
+        GeoPoint(51.5032, -0.1148),
+        GeoPoint(51.5095, -0.1280),
+        GeoPoint(51.5152, -0.1419)
+      ),
+      intermediateStops = listOf(
+        StopNode(id = "EMB", name = "Embankment", point = GeoPoint(51.5073, -0.1223))
+      )
+    )
+    val journey = JourneyModel(
+      id = "j-p0",
+      origin = stratford,
+      destination = londonBridge,
+      departTime = "2026-12-23T10:00:00Z",
+      arriveTime = "2026-12-23T10:15:00Z",
+      durationMinutes = 15,
+      walkMinutes = 6,
+      walkMetres = 420,
+      changes = 0,
+      legs = listOf(walkLeg, tubeLeg),
+      tag = "Fastest",
+      fare = JourneyFare(totalCostPence = 300, formattedCost = "£3.00", chargeLevel = "Off Peak")
+    )
+
+    // 1. Noisy 80m urban-canyon GPS reading far off route MUST NOT trigger off-route strike or arrival
+    val walkTrip = ActiveTripState(journey = journey, legIndex = 0, phase = TripPhase.WALKING)
+    val noisy = TransitEngine.evaluateLiveGpsUpdate(walkTrip, GeoPoint(51.509, -0.105), accuracyMetres = 80f)
+    assertTrue(noisy.updatedTrip.gpsLowAccuracy)
+    assertEquals(0, noisy.updatedTrip.offRouteStrikes)
+    assertFalse(noisy.triggerOffRouteReplan)
+
+    // 2. Accurate 12m fix past 180m advances activeWalkStepIndex to 1 (Leake Street)
+    val accurate = TransitEngine.evaluateLiveGpsUpdate(noisy.updatedTrip, GeoPoint(51.5032, -0.1151), accuracyMetres = 12f)
+    assertFalse(accurate.updatedTrip.gpsLowAccuracy)
+    assertEquals(1, accurate.updatedTrip.activeWalkStepIndex)
+
+    // 3. On-board approaching final stop fires lock-screen approachingAlightAlert exactly once
+    val onBoard = ActiveTripState(journey = journey, legIndex = 1, phase = TripPhase.ON_BOARD)
+    val nearDest1 = TransitEngine.evaluateLiveGpsUpdate(onBoard, GeoPoint(51.5142, -0.1398), accuracyMetres = 10f)
+    assertTrue(nearDest1.approachingAlightAlert)
+    assertEquals(1, nearDest1.updatedTrip.alertedApproachingLegIndex)
+    val nearDest2 = TransitEngine.evaluateLiveGpsUpdate(nearDest1.updatedTrip, GeoPoint(51.5145, -0.1404), accuracyMetres = 10f)
+    assertFalse(nearDest2.approachingAlightAlert)
+  }
 }

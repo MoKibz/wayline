@@ -27,7 +27,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Straight
 import androidx.compose.material.icons.rounded.Train
+import androidx.compose.material.icons.rounded.TurnLeft
+import androidx.compose.material.icons.rounded.TurnRight
+import androidx.compose.material.icons.rounded.TurnSharpLeft
+import androidx.compose.material.icons.rounded.TurnSharpRight
+import androidx.compose.material.icons.rounded.TurnSlightLeft
+import androidx.compose.material.icons.rounded.TurnSlightRight
+import androidx.compose.material.icons.rounded.UTurnLeft
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,12 +56,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import uk.wayline.app.domain.JourneyFare
 import uk.wayline.app.domain.JourneyLegModel
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.ReplacementStop
 import uk.wayline.app.domain.StopHealth
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
+import uk.wayline.app.domain.WalkTurnDirection
+import uk.wayline.app.domain.WalkTurnStep
 import uk.wayline.app.ui.theme.LiveGpsBlue
 import uk.wayline.app.ui.theme.LocalWaylinePalette
 import uk.wayline.app.ui.theme.StatusClear
@@ -359,9 +370,138 @@ fun ClosureDetourStrip(
 }
 
 @Composable
+fun FareBadge(
+  fare: JourneyFare?,
+  compact: Boolean = false,
+  modifier: Modifier = Modifier
+) {
+  if (fare == null || fare.totalCostPence <= 0) return
+  val palette = LocalWaylinePalette.current
+  val sub = when {
+    fare.isHopperFare -> "Hopper"
+    !compact && !fare.chargeLevel.isNullOrBlank() -> fare.chargeLevel
+    else -> null
+  }
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(9.dp))
+      .background(palette.elevated)
+      .border(1.dp, palette.hairline, RoundedCornerShape(9.dp))
+      .padding(horizontal = 8.dp, vertical = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp)
+  ) {
+    Text(
+      text = fare.formattedCost,
+      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+      color = palette.text
+    )
+    if (sub != null) {
+      Text(
+        text = "· $sub",
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.subtle
+      )
+    }
+  }
+}
+
+@Composable
+fun WalkTurnIcon(
+  direction: WalkTurnDirection,
+  tint: Color,
+  modifier: Modifier = Modifier.size(16.dp)
+) {
+  val icon = when (direction) {
+    WalkTurnDirection.LEFT -> Icons.Rounded.TurnLeft
+    WalkTurnDirection.RIGHT -> Icons.Rounded.TurnRight
+    WalkTurnDirection.SLIGHT_LEFT -> Icons.Rounded.TurnSlightLeft
+    WalkTurnDirection.SLIGHT_RIGHT -> Icons.Rounded.TurnSlightRight
+    WalkTurnDirection.SHARP_LEFT -> Icons.Rounded.TurnSharpLeft
+    WalkTurnDirection.SHARP_RIGHT -> Icons.Rounded.TurnSharpRight
+    WalkTurnDirection.UTURN -> Icons.Rounded.UTurnLeft
+    else -> Icons.Rounded.Straight
+  }
+  Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = modifier)
+}
+
+@Composable
+fun ActiveWalkTurnStrip(
+  step: WalkTurnStep,
+  nextStep: WalkTurnStep?,
+  modifier: Modifier = Modifier
+) {
+  val palette = LocalWaylinePalette.current
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .background(palette.gpsSurface)
+      .border(1.dp, LiveGpsBlue.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+      .padding(horizontal = 10.dp, vertical = 9.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween
+  ) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Box(
+        modifier = Modifier
+          .size(32.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(LiveGpsBlue),
+        contentAlignment = Alignment.Center
+      ) {
+        WalkTurnIcon(
+          direction = step.turnDirection,
+          tint = Color.White,
+          modifier = Modifier.size(18.dp)
+        )
+      }
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = step.description,
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+          color = palette.text,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+        if (nextStep != null) {
+          Text(
+            text = "Then: ${nextStep.description}",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.subtle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+      }
+    }
+    if (step.distanceMetres > 0) {
+      Spacer(modifier = Modifier.width(8.dp))
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(8.dp))
+          .background(palette.sheet)
+          .padding(horizontal = 8.dp, vertical = 4.dp)
+      ) {
+        Text(
+          text = TransitEngine.formatDistance(step.distanceMetres),
+          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+          color = palette.text
+        )
+      }
+    }
+  }
+}
+
+@Composable
 fun VerticalTubeSpine(
   legs: List<JourneyLegModel>,
   activeLegIndex: Int? = null,
+  activeWalkStepIndex: Int? = null,
   modifier: Modifier = Modifier
 ) {
   val palette = LocalWaylinePalette.current
@@ -468,22 +608,33 @@ fun VerticalTubeSpine(
             StopHealthGlyph(leg.boardHealth)
           }
 
+          val canExpand = leg.intermediateStops.isNotEmpty() || (leg.mode == TransportMode.WALK && leg.walkSteps.isNotEmpty())
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .clickable(enabled = leg.intermediateStops.isNotEmpty()) {
+              .clickable(enabled = canExpand) {
                 expandedStopsLegId = if (stopsExpanded) null else leg.id
               }
               .padding(vertical = 2.dp)
           ) {
             if (leg.mode == TransportMode.WALK) {
+              val distPart = leg.distanceMetres?.let { "${TransitEngine.formatDistance(it)} · ${leg.durationMinutes}′" } ?: "${leg.durationMinutes}′"
+              val turnsPart = if (leg.walkSteps.isNotEmpty()) " · ${leg.walkSteps.size} ${if (leg.walkSteps.size == 1) "turn" else "turns"}" else ""
               Text(
-                text = leg.distanceMetres?.let { "${TransitEngine.formatDistance(it)} · ${leg.durationMinutes}′" } ?: "${leg.durationMinutes}′",
+                text = "$distPart$turnsPart",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.subtle
               )
+              if (leg.walkSteps.isNotEmpty()) {
+                Icon(
+                  imageVector = if (stopsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                  contentDescription = if (stopsExpanded) "Hide walking turns" else "Show walking turns",
+                  tint = palette.subtle,
+                  modifier = Modifier.size(15.dp)
+                )
+              }
             } else {
               LineColorPill(
                 label = leg.lineLabel,
@@ -509,6 +660,57 @@ fun VerticalTubeSpine(
                   tint = palette.subtle,
                   modifier = Modifier.size(15.dp)
                 )
+              }
+            }
+          }
+
+          if (stopsExpanded && leg.mode == TransportMode.WALK && leg.walkSteps.isNotEmpty()) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, top = 2.dp, bottom = 2.dp),
+              verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+              leg.walkSteps.forEachIndexed { stepIdx, step ->
+                val isCurStep = isActive && activeWalkStepIndex == stepIdx
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isCurStep) palette.gpsSurface else Color.Transparent)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                    WalkTurnIcon(
+                      direction = step.turnDirection,
+                      tint = if (isCurStep) LiveGpsBlue else palette.subtle,
+                      modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                      text = step.description,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isCurStep) FontWeight.SemiBold else FontWeight.Normal
+                      ),
+                      color = if (isCurStep) palette.text else palette.subtle,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                  if (step.distanceMetres > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = TransitEngine.formatDistance(step.distanceMetres),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = palette.subtle
+                    )
+                  }
+                }
               }
             }
           }

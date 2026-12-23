@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PREFERENCES } from '@/domain/constants';
 import { classifyDisruption } from '@/domain/disruptions';
+import { evaluateLiveGpsProgress } from '@/domain/geo';
 import { resolveReplanOrigin } from '@/domain/rerouting';
 import { POST as planRouteHandler } from '@/app/api/journeys/plan/route';
 import { POST as replanRouteHandler } from '@/app/api/journeys/replan/route';
@@ -582,5 +583,249 @@ describe('Wayline Domain, TfL Integration & Internal API Scenarios', () => {
       })
     );
     expect(malformedReplan.status).toBe(400);
+  });
+
+  // Scenario 22: Real TfL fare parsing + structured street-level walking turns
+  it('22. parses real TfL PAYG fares and street-level walking turn steps without fabricating missing fares', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/Journey/JourneyResults/')) {
+        return jsonResponse({
+          journeys: [
+            {
+              startDateTime: '2026-12-23T10:00:00Z',
+              arrivalDateTime: '2026-12-23T10:18:00Z',
+              duration: 18,
+              fare: {
+                totalCost: 300,
+                fares: [
+                  {
+                    lowZone: 1,
+                    highZone: 1,
+                    cost: 300,
+                    isHopperFare: false,
+                    chargeLevel: 'Off Peak',
+                    peak: 310,
+                    offPeak: 300,
+                  },
+                ],
+              },
+              legs: [
+                {
+                  duration: 6,
+                  distance: 420,
+                  mode: { id: 'walking', name: 'walking' },
+                  departureTime: '2026-12-23T10:00:00Z',
+                  arrivalTime: '2026-12-23T10:06:00Z',
+                  instruction: {
+                    summary: 'Walk to Waterloo Station',
+                    steps: [
+                      {
+                        description: 'The Balcony for 22 metres',
+                        descriptionHeading: 'Continue along ',
+                        turnDirection: 'STRAIGHT',
+                        streetName: 'The Balcony',
+                        distance: 22,
+                        cumulativeDistance: 22,
+                      },
+                      {
+                        description: 'for 11 metres',
+                        descriptionHeading: 'Take a slight right',
+                        turnDirection: 'SLIGHT_RIGHT',
+                        streetName: '',
+                        distance: 11,
+                        cumulativeDistance: 33,
+                      },
+                      {
+                        description: 'on to York Road, continue for 264 metres',
+                        descriptionHeading: 'Turn left',
+                        turnDirection: 'LEFT',
+                        streetName: 'York Road',
+                        distance: 264,
+                        cumulativeDistance: 264,
+                        skyDirection: 117,
+                        latitude: 51.50396,
+                        longitude: -0.1141,
+                      },
+                      {
+                        description: 'on to Leake Street, continue for 156 metres',
+                        descriptionHeading: 'Turn right',
+                        turnDirection: 'RIGHT',
+                        streetName: 'Leake Street',
+                        distance: 156,
+                        cumulativeDistance: 420,
+                        skyDirection: 185,
+                        latitude: 51.50232,
+                        longitude: -0.11633,
+                      },
+                      {
+                        description: 'on to enter Underground Bakerloo, continue for 1 metres',
+                        descriptionHeading: 'Continue along ',
+                        turnDirection: 'UNKNOWN',
+                        streetName: 'enter Underground Bakerloo',
+                        distance: 1,
+                        cumulativeDistance: 421,
+                      },
+                    ],
+                  },
+                  departurePoint: { commonName: 'Start', lat: 51.5045, lon: -0.1128 },
+                  arrivalPoint: { commonName: 'Waterloo Underground Station', naptanId: '940GZZLUWLO', lat: 51.5032, lon: -0.1148 },
+                  path: { lineString: '[[51.5045,-0.1128],[51.50396,-0.1141],[51.5032,-0.1148]]' },
+                },
+                {
+                  duration: 12,
+                  mode: { id: 'tube', name: 'tube' },
+                  departureTime: '2026-12-23T10:06:00Z',
+                  arrivalTime: '2026-12-23T10:18:00Z',
+                  routeOptions: [{ name: 'Bakerloo', direction: 'inbound', lineIdentifier: { id: 'bakerloo', name: 'Bakerloo' } }],
+                  departurePoint: { commonName: 'Waterloo Underground Station', naptanId: '940GZZLUWLO', lat: 51.5032, lon: -0.1148 },
+                  arrivalPoint: { commonName: 'Oxford Circus Underground Station', naptanId: '940GZZLUOXC', lat: 51.5152, lon: -0.1419 },
+                  path: { lineString: '[[51.5032,-0.1148],[51.5152,-0.1419]]', stopPoints: [] },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('/StopPoint/') && url.includes('/Disruption')) return jsonResponse([]);
+      if (url.includes('/StopPoint/')) return jsonResponse([]);
+      if (url.includes('/Line/')) return jsonResponse([]);
+      return jsonResponse({});
+    });
+
+    const res = await planJourneys({
+      origin: { id: '51.5045,-0.1128', name: 'Current location', type: 'gps', coordinates: { lat: 51.5045, lon: -0.1128 } },
+      destination: { id: '940GZZLUOXC', name: 'Oxford Circus Underground Station', type: 'station' },
+      preferences: DEFAULT_PREFERENCES,
+    });
+
+    expect(res.status).toBe('ok');
+    expect(res.recommended?.fare?.formattedCost).toBe('£3.00');
+    expect(res.recommended?.fare?.chargeLevel).toBe('Off Peak');
+    expect(res.recommended?.fare?.lowZone).toBe(1);
+
+    const walkSteps = res.recommended?.legs[0].walkSteps ?? [];
+    expect(walkSteps).toHaveLength(4); // synthetic 1m UNKNOWN gate stub filtered out
+    expect(walkSteps[0].description).toBe('Continue along The Balcony');
+    expect(walkSteps[1].streetName).toBe('');
+    expect(walkSteps[1].description).toBe('Take a slight right');
+    expect(walkSteps[2].turnDirection).toBe('LEFT');
+    expect(walkSteps[2].streetName).toBe('York Road');
+    expect(walkSteps[2].description).toBe('Turn left onto York Road');
+    expect(walkSteps[3].turnDirection).toBe('RIGHT');
+  });
+
+  // Scenario 23: Urban-canyon GPS accuracy rejection prevents false stage flips & bogus off-route strikes
+  it('23. ignores noisy >45m urban-canyon GPS fixes while advancing walk turn steps on accurate fixes', () => {
+    const journey = {
+      id: 'walk-test',
+      origin: { id: 'o', name: 'Start', type: 'gps' as const, coordinates: { lat: 51.5045, lon: -0.1128 } },
+      destination: { id: 'd', name: 'Waterloo', type: 'station' as const, coordinates: { lat: 51.50232, lon: -0.11633 } },
+      departureTime: '2026-12-23T10:00:00Z',
+      estimatedArrivalTime: '2026-12-23T10:06:00Z',
+      estimatedDurationMinutes: 6,
+      walkingDurationMinutes: 6,
+      walkingDistanceMetres: 420,
+      changesCount: 0,
+      legs: [
+        {
+          id: 'walk-0',
+          mode: 'walking' as const,
+          startLocation: { id: 'o', name: 'Start', type: 'gps' as const },
+          endLocation: { id: 'd', name: 'Waterloo', type: 'station' as const },
+          intermediateStops: [],
+          serviceName: 'Walk',
+          instructionSummary: 'Walk to Waterloo',
+          detailedSteps: [],
+          walkSteps: [
+            {
+              heading: 'Turn left',
+              streetName: 'York Road',
+              description: 'Turn left onto York Road',
+              turnDirection: 'LEFT' as const,
+              distanceMetres: 180,
+              cumulativeDistanceMetres: 180,
+              coordinates: { lat: 51.50396, lon: -0.1141 },
+            },
+            {
+              heading: 'Turn right',
+              streetName: 'Leake Street',
+              description: 'Turn right onto Leake Street',
+              turnDirection: 'RIGHT' as const,
+              distanceMetres: 240,
+              cumulativeDistanceMetres: 420,
+              coordinates: { lat: 51.50232, lon: -0.11633 },
+            },
+          ],
+          departureTime: '2026-12-23T10:00:00Z',
+          arrivalTime: '2026-12-23T10:06:00Z',
+          estimatedDurationMinutes: 6,
+          distanceMetres: 420,
+          geometry: {
+            type: 'LineString' as const,
+            coordinates: [
+              [-0.1128, 51.5045],
+              [-0.1141, 51.50396],
+              [-0.11633, 51.50232],
+            ] as [number, number][],
+          },
+          disruptions: [],
+          obstacles: [],
+          isBlocked: false,
+        },
+      ],
+      geometry: {
+        type: 'LineString' as const,
+        coordinates: [
+          [-0.1128, 51.5045],
+          [-0.1141, 51.50396],
+          [-0.11633, 51.50232],
+        ] as [number, number][],
+      },
+      disruptions: [],
+      recommendationReasons: ['Fastest'],
+      primaryReason: 'Fastest',
+      score: 6,
+      isBlocked: false,
+      hasUncertainStops: false,
+      stepFreeCompliant: true,
+      accessibilityNotes: [],
+      freshness: {
+        fetchedAt: '2026-12-23T10:00:00Z',
+        lineStatusCheckedAt: null,
+        stopStatusCheckedAt: null,
+        isCached: false,
+        isOfflineFallback: false,
+        hasIncompleteDisruptionData: false,
+      },
+    };
+
+    const initialProgress = {
+      currentLegIndex: 0,
+      phase: 'walking_leg' as const,
+      completedLegIndices: [],
+      startedAt: '2026-12-23T10:00:00Z',
+      confirmations: [],
+    };
+
+    // Noisy 80m urban canyon bounce far off route must NOT trigger off-route strike or false arrival
+    const noisyDecision = evaluateLiveGpsProgress(journey, initialProgress, {
+      lat: 51.509,
+      lon: -0.105,
+      accuracy: 80,
+    });
+    expect(noisyDecision.autoFinished).toBe(false);
+    expect(noisyDecision.triggerOffRouteReplan).toBe(false);
+    expect(noisyDecision.nextProgress.gpsLowAccuracy).toBe(true);
+    expect(noisyDecision.nextProgress.offRouteStrikes ?? 0).toBe(0);
+
+    // Accurate 12m fix past the 180m first turn should advance activeWalkStepIndex to 1 (Leake Street)
+    const accurateDecision = evaluateLiveGpsProgress(journey, noisyDecision.nextProgress, {
+      lat: 51.5032,
+      lon: -0.1151,
+      accuracy: 12,
+    });
+    expect(accurateDecision.nextProgress.gpsLowAccuracy).toBe(false);
+    expect(accurateDecision.nextProgress.activeWalkStepIndex).toBe(1);
   });
 });

@@ -38,6 +38,7 @@ export function ActiveJourneyMonitor() {
   const isOffline = useWaylineStore((s) => s.isOffline);
   const pendingOffRouteReplan = useWaylineStore((s) => s.pendingOffRouteReplan);
   const onLiveGpsCoordinate = useWaylineStore((s) => s.onLiveGpsCoordinate);
+  const setLiveHeading = useWaylineStore((s) => s.setLiveHeading);
   const setLocationPermission = useWaylineStore((s) => s.setLocationPermission);
   const applyRerouteResult = useWaylineStore((s) => s.applyRerouteResult);
   const clearOffRouteFlag = useWaylineStore((s) => s.clearOffRouteFlag);
@@ -78,10 +79,23 @@ export function ActiveJourneyMonitor() {
     const handlePos = ({ coords }: GeolocationPosition) => {
       if (disposed) return;
       setLocationPermission(true);
+      const heading =
+        typeof coords.heading === 'number' && Number.isFinite(coords.heading) && coords.heading >= 0
+          ? coords.heading
+          : undefined;
+      const speed =
+        typeof coords.speed === 'number' && Number.isFinite(coords.speed) && coords.speed >= 0
+          ? coords.speed
+          : undefined;
+      if (heading !== undefined && (speed ?? 0) >= 0.8) {
+        setLiveHeading(Math.round(heading));
+      }
       onLiveGpsCoordinate({
         lat: coords.latitude,
         lon: coords.longitude,
         accuracy: coords.accuracy,
+        speedMps: speed,
+        headingDeg: heading,
       });
     };
 
@@ -140,7 +154,47 @@ export function ActiveJourneyMonitor() {
       stopTracking();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [settings.locationEnabled, onLiveGpsCoordinate, setLocationPermission]);
+  }, [settings.locationEnabled, onLiveGpsCoordinate, setLiveHeading, setLocationPermission]);
+
+  // Device compass heading for directional "You" cone (foreground-only, smoothed)
+  useEffect(() => {
+    if (!settings.locationEnabled || typeof window === 'undefined') return;
+    let smoothed: number | null = null;
+    let lastEmitMs = 0;
+
+    const onOrientation = (ev: Event) => {
+      if (document.hidden) return;
+      const e = ev as DeviceOrientationEvent & { webkitCompassHeading?: number };
+      let heading: number | null = null;
+      if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
+        heading = e.webkitCompassHeading;
+      } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha) && e.absolute !== false) {
+        heading = (360 - e.alpha) % 360;
+      }
+      if (heading === null) return;
+      const norm = ((heading % 360) + 360) % 360;
+      if (smoothed === null) {
+        smoothed = norm;
+      } else {
+        let delta = norm - smoothed;
+        if (delta > 180) delta -= 360;
+        if (delta < -180) delta += 360;
+        smoothed = (smoothed + delta * 0.28 + 360) % 360;
+      }
+      const now = Date.now();
+      if (now - lastEmitMs >= 160) {
+        lastEmitMs = now;
+        setLiveHeading(Math.round(smoothed));
+      }
+    };
+
+    window.addEventListener('deviceorientationabsolute', onOrientation, true);
+    window.addEventListener('deviceorientation', onOrientation, true);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', onOrientation, true);
+      window.removeEventListener('deviceorientation', onOrientation, true);
+    };
+  }, [settings.locationEnabled, setLiveHeading]);
 
   // Immediate off-route replan when 2 consecutive 6-second GPS readings confirm deviation
   useEffect(() => {

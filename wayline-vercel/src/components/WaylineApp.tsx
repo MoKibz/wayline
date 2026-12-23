@@ -48,7 +48,9 @@ import { formatLondonTime } from '@/lib/time';
 import { useWaylineStore } from '@/store/wayline-store';
 import { NativeModalDialog } from '@/components/common/NativeDialog';
 import {
+  ActiveWalkTurnStrip,
   ClosureDetourStrip,
+  FareBadge,
   LineColorPill,
   LondonStopDisc,
   ModeColorDots,
@@ -116,6 +118,7 @@ function WaylineWorkspace() {
   const settings = useWaylineStore((s) => s.settings);
 
   const liveGps = useWaylineStore((s) => s.liveGps);
+  const liveHeadingDeg = useWaylineStore((s) => s.liveHeadingDeg);
   const gpsOutsideLondon = useWaylineStore((s) => s.gpsOutsideLondon);
   const hasLocationPermission = useWaylineStore((s) => s.hasLocationPermission);
   const customOriginOverride = useWaylineStore((s) => s.customOriginOverride);
@@ -737,6 +740,7 @@ function WaylineWorkspace() {
           activeSession={activeSession}
           mutedPreviousJourney={mutedPreviousJourney}
           liveGps={liveGps}
+          liveHeadingDeg={liveHeadingDeg}
           followUser={followUser}
           is3D={is3D}
           isDark={isDark}
@@ -1374,6 +1378,7 @@ function WaylineWorkspace() {
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  <FareBadge fare={recommendedJourney.fare} compact />
                   <span className="rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--wl-text)]">
                     {recommendedJourney.primaryReason.length > 20
                       ? recommendedJourney.changesCount === 0
@@ -1668,6 +1673,33 @@ function WaylineWorkspace() {
                       </div>
                     </div>
 
+                    {/* Live Walking Turn-by-Turn Street Instruction */}
+                    {activeLeg.mode === 'walking' &&
+                      activeLeg.walkSteps &&
+                      activeLeg.walkSteps.length > 0 && (() => {
+                        const stepIdx = Math.min(
+                          activeLeg.walkSteps.length - 1,
+                          activeSession.progress.activeWalkStepIndex ?? 0
+                        );
+                        return (
+                          <ActiveWalkTurnStrip
+                            step={activeLeg.walkSteps[stepIdx]}
+                            nextStep={activeLeg.walkSteps[stepIdx + 1]}
+                          />
+                        );
+                      })()}
+
+                    {/* Urban-canyon weak GPS notice when accuracy > 45m */}
+                    {activeSession.progress.gpsLowAccuracy &&
+                      activeSession.progress.lastKnownGps && (
+                        <div className="flex items-center gap-1.5 rounded-xl bg-[var(--wl-warn-surface)] px-3 py-1.5 text-[11px] font-semibold text-[#d97706]">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            Weak GPS (±{Math.round(activeSession.progress.lastKnownGps.accuracy)}m) · confirm steps manually if underground
+                          </span>
+                        </div>
+                      )}
+
                     <ProportionalJourneyBar
                       journey={activeSession.journey}
                       activeLegIndex={activeSession.progress.currentLegIndex}
@@ -1729,6 +1761,7 @@ function WaylineWorkspace() {
                         <VerticalTubeSpine
                           legs={activeSession.journey.legs}
                           activeLegIndex={activeSession.progress.currentLegIndex}
+                          activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
                         />
                       </div>
                     )}
@@ -1897,11 +1930,14 @@ function WaylineWorkspace() {
                     · {formatLondonTime(alt.estimatedArrivalTime)}
                   </span>
                 </div>
-                <span className="text-xs font-bold text-[var(--wl-text)]">
-                  {alt.comparisonWithRecommended?.durationDeltaMinutes
-                    ? `${alt.comparisonWithRecommended.durationDeltaMinutes > 0 ? '+' : ''}${alt.comparisonWithRecommended.durationDeltaMinutes}m`
-                    : alt.primaryReason}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <FareBadge fare={alt.fare} compact />
+                  <span className="text-xs font-bold text-[var(--wl-text)]">
+                    {alt.comparisonWithRecommended?.durationDeltaMinutes
+                      ? `${alt.comparisonWithRecommended.durationDeltaMinutes > 0 ? '+' : ''}${alt.comparisonWithRecommended.durationDeltaMinutes}m`
+                      : alt.primaryReason}
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--wl-muted)]">
