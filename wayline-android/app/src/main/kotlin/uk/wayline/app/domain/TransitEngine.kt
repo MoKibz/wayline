@@ -141,6 +141,16 @@ object TransitEngine {
     return iso.take(5)
   }
 
+  fun shortenStationName(raw: String): String = raw
+    .replace(
+      Regex(
+        "\\s+(Underground Station|Rail Station|DLR Station|Overground Station|Tram Stop|Underground)$",
+        RegexOption.IGNORE_CASE
+      ),
+      ""
+    )
+    .trim()
+
   fun formatCoord5(value: Double): String = String.format(Locale.ROOT, "%.5f", value)
 
   fun formatCoord6(value: Double): String = String.format(Locale.ROOT, "%.6f", value)

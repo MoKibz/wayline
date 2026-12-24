@@ -28,11 +28,26 @@ const FULL_CLOSURE_REGEX =
 
 export function cleanTflText(raw: string | undefined | null): string {
   if (!raw) return '';
-  return raw
+  const cleaned = raw
     .replace(/\\n/g, ' ')
     .replace(/\r?\n+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[A-Za-z0-9 &'-]+\s+Line:\s*/i, '')
+    .trim();
+  if (/^https?:\/\/\S+$/i.test(cleaned)) {
+    return 'Service alteration reported — check operator signage and live updates.';
+  }
+  const withoutTrailingUrl = cleaned.replace(/\s+https?:\/\/\S+$/i, '').trim();
+  return withoutTrailingUrl || 'Service alteration reported — check operator signage and live updates.';
+}
+
+export function shortenStationName(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .replace(
+      /\s+(Underground Station|Rail Station|DLR Station|Overground Station|Tram Stop|Underground)$/i,
+      ''
+    )
     .trim();
 }
 

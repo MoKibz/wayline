@@ -2,8 +2,10 @@ import { apiSuccess, enforceApiRateLimitAsync, handleApiError } from '@/server/a
 import { planJourneys } from '@/server/journey-service';
 import { PlanJourneyBodySchema } from '@/server/validation';
 
+export const maxDuration = 20;
+
 export async function POST(request: Request) {
-  const rateLimited = await enforceApiRateLimitAsync(request);
+  const rateLimited = await enforceApiRateLimitAsync(request, 40);
   if (rateLimited) return rateLimited;
 
   try {

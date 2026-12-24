@@ -775,20 +775,28 @@ fun VerticalTubeSpine(
             }
           }
 
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-          ) {
-            Text(
-              text = leg.toName,
-              style = MaterialTheme.typography.bodyMedium,
-              color = if (isDone) palette.subtle else palette.text,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false)
+          val nextLeg = legs.getOrNull(idx + 1)
+          val sameAsNextStart = nextLeg != null &&
+            TransitEngine.shortenStationName(leg.toName).equals(
+              TransitEngine.shortenStationName(nextLeg.fromName),
+              ignoreCase = true
             )
-            leg.toStopLetter?.let { LondonStopDisc(letter = it, isClosed = leg.alightHealth == StopHealth.CLOSED) }
-            StopHealthGlyph(leg.alightHealth)
+          if (!sameAsNextStart || leg.toStopLetter != null) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              Text(
+                text = leg.toName,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isDone) palette.subtle else palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+              )
+              leg.toStopLetter?.let { LondonStopDisc(letter = it, isClosed = leg.alightHealth == StopHealth.CLOSED) }
+              StopHealthGlyph(leg.alightHealth)
+            }
           }
         }
       }

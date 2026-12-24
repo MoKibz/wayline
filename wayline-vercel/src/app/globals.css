@@ -106,7 +106,21 @@
 
   color-scheme: light dark;
   accent-color: var(--wl-accent);
-  scrollbar-color: var(--wl-muted) var(--wl-bg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--wl-border) transparent;
+}
+
+/* Keep mobile sheet scrollbars sleek instead of thick desktop light-gray bars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--wl-border);
+  border-radius: 9999px;
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) {

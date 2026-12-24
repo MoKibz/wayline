@@ -21,12 +21,20 @@ export interface RateLimitCheck {
   retryAfterSeconds: number;
 }
 
-export function checkRateLimit(request: Request, env = process.env): RateLimitCheck {
+export function checkRateLimit(
+  request: Request,
+  env = process.env,
+  limitOverride?: number
+): RateLimitCheck {
   const configured = Number(env.WAYLINE_RATE_LIMIT_PER_MIN);
-  const maxPerMinute = Number.isFinite(configured) && configured > 0 ? configured : 120;
+  const defaultLimit = Number.isFinite(configured) && configured > 0 ? configured : 120;
+  const maxPerMinute =
+    typeof limitOverride === 'number' && limitOverride > 0
+      ? Math.min(limitOverride, defaultLimit)
+      : defaultLimit;
 
   const now = Date.now();
-  const key = getClientKey(request);
+  const key = `${getClientKey(request)}:${maxPerMinute}`;
   let bucket = buckets.get(key);
 
   if (!bucket) {
@@ -69,18 +77,23 @@ export function checkRateLimit(request: Request, env = process.env): RateLimitCh
  */
 export async function checkRateLimitDistributed(
   request: Request,
-  env = process.env
+  env = process.env,
+  limitOverride?: number
 ): Promise<RateLimitCheck> {
   const url = env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/+$/, '');
   const token = env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (!url || !token || env.VITEST === 'true' || env.NODE_ENV === 'test') {
-    return checkRateLimit(request, env);
+    return checkRateLimit(request, env, limitOverride);
   }
 
   const configured = Number(env.WAYLINE_RATE_LIMIT_PER_MIN);
-  const maxPerMinute = Number.isFinite(configured) && configured > 0 ? configured : 120;
+  const defaultLimit = Number.isFinite(configured) && configured > 0 ? configured : 120;
+  const maxPerMinute =
+    typeof limitOverride === 'number' && limitOverride > 0
+      ? Math.min(limitOverride, defaultLimit)
+      : defaultLimit;
   const minuteBucket = Math.floor(Date.now() / WINDOW_MS);
-  const redisKey = `wl:rl:${getClientKey(request)}:${minuteBucket}`;
+  const redisKey = `wl:rl:${getClientKey(request)}:${maxPerMinute}:${minuteBucket}`;
 
   try {
     const res = await fetch(`${url}/pipeline`, {

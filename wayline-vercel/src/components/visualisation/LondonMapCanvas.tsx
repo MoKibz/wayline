@@ -1115,8 +1115,13 @@ export default function LondonMapCanvas({
           ? rem
           : activeSession.journey.legs[activeSession.progress.currentLegIndex]?.geometry
               .coordinates ?? activeSession.journey.geometry.coordinates;
-      if (liveGps && isValidCoordinates(liveGps)) {
-        coords.push([liveGps.lon, liveGps.lat]);
+      if (liveGps && isValidCoordinates(liveGps) && legCoords.length > 0) {
+        const legStart = legCoords[0];
+        const dLat = (liveGps.lat - legStart[1]) * 111_320;
+        const dLon = (liveGps.lon - legStart[0]) * 69_000;
+        if (Math.hypot(dLat, dLon) <= 2_500) {
+          coords.push([liveGps.lon, liveGps.lat]);
+        }
       }
       coords.push(...legCoords);
     } else if (journey && journey.geometry.coordinates.length > 0) {
@@ -1198,6 +1203,14 @@ export default function LondonMapCanvas({
     if (activeSession?.isActive) {
       if (is3D) return; // Handled smoothly by Effect 4c rear-top 3D chase camera!
       const rem = activeSession.progress.remainingLegCoords?.slice(0, 6) ?? [];
+      const firstRem = rem[0];
+      const nearActiveRoute =
+        !firstRem ||
+        Math.hypot(
+          (liveGps.lat - firstRem[1]) * 111_320,
+          (liveGps.lon - firstRem[0]) * 69_000
+        ) <= 2_500;
+      if (!nearActiveRoute) return;
       const bounds = new maplibregl.LngLatBounds([liveGps.lon, liveGps.lat], [liveGps.lon, liveGps.lat]);
       for (const pt of rem) bounds.extend(pt);
       map.fitBounds(bounds, {

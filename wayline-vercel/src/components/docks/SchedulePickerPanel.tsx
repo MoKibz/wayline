@@ -11,7 +11,7 @@ export function getLondonDateTimeStrings(offsetMinutes = 0): { date: string; tim
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).formatToParts(target);
   const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
   return {

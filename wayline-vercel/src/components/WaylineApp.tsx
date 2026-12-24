@@ -34,7 +34,8 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_LONDON_CENTER } from '@/domain/constants';
-import { formatDistanceMetres } from '@/domain/geo';
+import { shortenStationName } from '@/domain/disruptions';
+import { formatDistanceMetres, haversineMetres } from '@/domain/geo';
 import { isRailMode, resolveActiveVehiclePose } from '@/domain/navigation-3d';
 import { resolveReplanOrigin } from '@/domain/rerouting';
 import type {
@@ -104,7 +105,7 @@ function formatClockNow(isoOrMs?: string | number | null): string {
   return new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
     timeZone: 'Europe/London',
   }).format(d);
 }
@@ -206,6 +207,7 @@ function WaylineWorkspace() {
   const topHudRef = useRef<HTMLDivElement>(null);
   const bottomDockRef = useRef<HTMLDivElement>(null);
   const destInputRef = useRef<HTMLInputElement>(null);
+  const inFlightPlanKeyRef = useRef<string | null>(null);
   const dragStartYRef = useRef<number | null>(null);
   const [topHudHeight, setTopHudHeight] = useState(76);
   const [bottomDockHeight, setBottomDockHeight] = useState(190);
@@ -454,13 +456,19 @@ function WaylineWorkspace() {
         ? {
             ...store.preferences,
             profile: profileOverride,
-            stepFree: profileOverride === 'step-free' ? true : store.preferences.stepFree,
+            stepFree: profileOverride === 'step-free',
             allowedModes:
               profileOverride === 'bus-only'
                 ? (['public-bus'] as TransportMode[])
                 : ([] as TransportMode[]),
           }
         : store.preferences;
+
+      const planSig = `${orig.id}|${dest.id}|${nextPrefs.profile}|${nextPrefs.stepFree}|${nextPrefs.departureMode}|${nextPrefs.date || ''}|${nextPrefs.time || ''}`;
+      if (inFlightPlanKeyRef.current === planSig) {
+        return;
+      }
+      inFlightPlanKeyRef.current = planSig;
 
       setPlanningState(true, null);
       setSuggestions([]);
@@ -489,6 +497,10 @@ function WaylineWorkspace() {
           false,
           err instanceof Error ? err.message : 'Unable to plan journey right now'
         );
+      } finally {
+        if (inFlightPlanKeyRef.current === planSig) {
+          inFlightPlanKeyRef.current = null;
+        }
       }
     },
     [setDisambiguation, setPlannedResults, setPlanningState, setPreviewExpanded]
@@ -768,7 +780,7 @@ function WaylineWorkspace() {
   const liveArrivals = arrivalsQuery.data?.arrivals ?? [];
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[var(--wl-bg)] text-[var(--wl-text)] select-none">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[var(--wl-bg)] text-[var(--wl-text)]">
       <a href="#main-dock" className="visually-hidden wl-skip-link">
         Skip to navigation controls
       </a>
@@ -816,14 +828,14 @@ function WaylineWorkspace() {
                       colour={activeLeg.lineColour}
                     />
                     <span className="truncate text-xs font-semibold text-[var(--wl-text)]">
-                      {activeLeg.towards || activeLeg.endLocation.name}
+                      {shortenStationName(activeLeg.towards || activeLeg.endLocation.name)}
                     </span>
                   </>
                 ) : (
                   <>
                     <Footprints className="h-4 w-4 shrink-0 text-[#0ea5e9]" aria-hidden="true" />
                     <span className="truncate text-xs font-semibold text-[var(--wl-text)]">
-                      {activeLeg?.endLocation.name || activeSession.journey.destination.name}
+                      {shortenStationName(activeLeg?.endLocation.name || activeSession.journey.destination.name)}
                     </span>
                   </>
                 )}
@@ -1449,28 +1461,28 @@ function WaylineWorkspace() {
                 <span className="h-1 w-10 rounded-full bg-[var(--wl-border)]" />
               </button>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-end gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-end gap-2">
                   <button
                     type="button"
                     onClick={() => openSearchSurface(null)}
                     aria-label="Edit route"
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
                   >
                     <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                   </button>
-                  <div className="flex items-baseline gap-1">
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
                     <span className="font-display text-3xl font-extrabold leading-none text-[var(--wl-text)]">
                       {recommendedJourney.estimatedDurationMinutes}
                     </span>
                     <span className="text-sm font-semibold text-[var(--wl-muted)]">min</span>
                   </div>
-                  <span className="pb-0.5 text-sm font-medium text-[var(--wl-muted)]">
+                  <span className="whitespace-nowrap pb-0.5 text-sm font-medium text-[var(--wl-muted)]">
                     · {formatLondonTime(recommendedJourney.estimatedArrivalTime)}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {preferences.departureMode !== 'now' && (
                     <button
                       type="button"
@@ -1485,8 +1497,8 @@ function WaylineWorkspace() {
                     </button>
                   )}
                   <FareBadge fare={recommendedJourney.fare} compact />
-                  <span className="rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--wl-text)]">
-                    {recommendedJourney.primaryReason.length > 20
+                  <span className="whitespace-nowrap rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2 py-1 text-[11px] font-bold text-[var(--wl-text)]">
+                    {recommendedJourney.primaryReason.length > 16
                       ? recommendedJourney.changesCount === 0
                         ? 'Direct'
                         : 'Fastest'
@@ -1635,7 +1647,7 @@ function WaylineWorkspace() {
                       borderColor: isFailure ? '#d97706' : '#16a34a',
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span
                         className="flex min-w-0 items-center gap-1.5 text-xs font-bold"
                         style={{ color: isFailure ? '#d97706' : '#16a34a' }}
@@ -1645,7 +1657,7 @@ function WaylineWorkspace() {
                         ) : (
                           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                         )}
-                        <span className="truncate">
+                        <span className="break-words">
                           {manualRerouteError ? 'Route check unavailable' : alert?.headline}
                         </span>
                       </span>
@@ -1741,19 +1753,29 @@ function WaylineWorkspace() {
                   phase === 'wait_to_board'
                     ? activeLeg.boardingStop?.stopLetter
                     : activeLeg.alightingStop?.stopLetter;
-                const primaryTitle =
+                const primaryTitle = shortenStationName(
                   phase === 'wait_to_board'
                     ? activeLeg.startLocation.name
-                    : activeLeg.endLocation.name;
+                    : activeLeg.endLocation.name
+                );
                 const liveMetres =
                   activeSession.progress.liveRemainingMetres ?? activeLeg.distanceMetres;
                 const liveStops =
                   activeSession.progress.liveRemainingStops ??
                   activeLeg.intermediateStops.length + 1;
+                const legAnchorCoord = activeLeg.geometry.coordinates[0];
+                const gpsNearActiveLeg = Boolean(
+                  liveGps &&
+                    (!legAnchorCoord ||
+                      haversineMetres(liveGps, {
+                        lat: legAnchorCoord[1],
+                        lon: legAnchorCoord[0],
+                      }) <= 2500)
+                );
                 const metricSub =
                   phase === 'walking_leg' || phase === 'walk_to_stop'
                     ? liveMetres
-                      ? `${formatDistanceMetres(liveMetres)} remaining${liveGps ? ' · Live GPS' : ''}`
+                      ? `${formatDistanceMetres(liveMetres)} remaining${gpsNearActiveLeg ? ' · Live GPS' : ''}`
                       : `${activeLeg.estimatedDurationMinutes}′ walk`
                     : phase === 'wait_to_board'
                       ? `${liveMetres && liveMetres > 35 ? `${formatDistanceMetres(liveMetres)} · ` : ''}${
@@ -1853,18 +1875,20 @@ function WaylineWorkspace() {
                           liveGps: null,
                           nowMs: Date.now(),
                         });
-                        const nextName = pose?.nextStopName || activeLeg.endLocation.name;
+                        const nextName = shortenStationName(
+                          pose?.nextStopName || activeLeg.endLocation.name
+                        );
                         const nextIdx = pose?.nextStopIndex ?? null;
                         return (
                           <div className="flex items-center justify-between gap-2 rounded-xl border border-[#0ea5e9]/35 bg-[var(--wl-gps-surface)] px-3 py-1.5 text-[11px]">
-                            <span className="truncate font-semibold text-[var(--wl-text)]">
+                            <span className="min-w-0 flex-1 truncate font-semibold text-[var(--wl-text)]">
                               Tunnel est. · Next: {nextName}
                             </span>
                             {nextIdx !== null && (
                               <button
                                 type="button"
                                 onClick={() => syncUndergroundStop(nextIdx)}
-                                className="shrink-0 rounded-lg bg-[#0ea5e9] px-2.5 py-1 text-[11px] font-bold text-white hover:opacity-90"
+                                className="max-w-[52%] shrink-0 truncate rounded-lg bg-[#0ea5e9] px-2.5 py-1 text-[11px] font-bold text-white hover:opacity-90"
                               >
                                 At {nextName}
                               </button>
@@ -2025,8 +2049,8 @@ function WaylineWorkspace() {
                     {completionSummary.journey.destination.name}
                   </h1>
                 </div>
-                <span className="shrink-0 text-sm font-semibold text-[var(--wl-muted)]">
-                  {completionSummary.actualDurationMinutes}m
+                <span className="shrink-0 text-xs font-semibold text-[var(--wl-muted)]">
+                  {completionSummary.actualDurationMinutes} min trip
                 </span>
               </div>
 

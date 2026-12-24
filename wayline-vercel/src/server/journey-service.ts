@@ -224,6 +224,73 @@ function buildLocationAreaSubtitle(params: {
   return parts.join(' · ');
 }
 
+const LONDON_NATIONAL_RAIL_IDS = new Set([
+  'avanti-west-coast',
+  'c2c',
+  'chiltern-railways',
+  'east-midlands-railway',
+  'gatwick-express',
+  'grand-central',
+  'great-northern',
+  'great-western-railway',
+  'greater-anglia',
+  'heathrow-express',
+  'hull-trains',
+  'london-north-eastern-railway',
+  'london-northwestern-railway',
+  'lumo',
+  'south-western-railway',
+  'southeastern',
+  'southern',
+  'stansted-express',
+  'thameslink',
+]);
+
+const SEARCH_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'near',
+  'in',
+  'at',
+  'of',
+  'london',
+  'station',
+  'stop',
+  'road',
+  'street',
+  'lane',
+  'square',
+]);
+
+function extractQueryTokens(queryLower: string): string[] {
+  return queryLower
+    .replace(/[^a-z0-9'\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !SEARCH_STOP_WORDS.has(t));
+}
+
+function computeTokenRelevanceAdjustment(
+  name: string,
+  area: string | undefined,
+  tokens: string[]
+): { bonus: number; matchesPrimaryToken: boolean } {
+  if (tokens.length === 0) return { bonus: 0, matchesPrimaryToken: true };
+  const hayName = name.toLowerCase();
+  const hayFull = `${hayName} ${(area || '').toLowerCase()}`;
+  const matchesPrimaryToken = hayName.includes(tokens[0]);
+  const matchedInFull = tokens.filter((t) => hayFull.includes(t)).length;
+  const matchedInName = tokens.filter((t) => hayName.includes(t)).length;
+
+  let bonus = 0;
+  if (matchedInFull === tokens.length) bonus += 26;
+  if (matchedInName === tokens.length) bonus += 16;
+  if (matchesPrimaryToken) bonus += 14;
+  else if (tokens.length >= 2) bonus -= 26;
+
+  return { bonus, matchesPrimaryToken };
+}
+
 function formatOsmCategoryLabel(osmValue?: string, osmKey?: string): string {
   const raw = (osmValue || osmKey || '').replace(/_/g, ' ').trim();
   if (!raw || raw === 'yes' || raw === 'building' || raw === 'node') return 'London';
@@ -261,6 +328,8 @@ export async function searchPlaces(
 
   const results: Array<{ location: Location; rankScore: number }> = [];
   const seenIds = new Set<string>();
+  const seenGenericBusKeys = new Set<string>();
+  const queryTokens = extractQueryTokens(queryLower);
 
   const isDuplicateNearbyName = (name: string, coords?: Coordinates): boolean => {
     const norm = name
@@ -320,35 +389,53 @@ export async function searchPlaces(
     const isHub = HUB_ID_REGEX.test(item.id);
     const isBusOnly = modes.length === 1 && modes[0] === 'public-bus';
     const type: LocationType = isHub ? 'hub' : isBusOnly ? 'bus_stop' : 'station';
+    const resolvedStopLetter =
+      item.stopLetter ||
+      /^Stop\s+([A-Za-z0-9-]+)$/i.exec(item.indicator || item.platformName || '')?.[1];
+    const resolvedTowards =
+      item.towards ||
+      item.additionalProperties?.find((p) => p.key?.toLowerCase() === 'towards')?.value ||
+      (item.indicator && !/^Stop\s+/i.test(item.indicator) ? item.indicator : undefined);
+
+    const areaSubtitle = buildLocationAreaSubtitle({
+      zone: item.zone,
+      modes,
+      stopLetter: resolvedStopLetter,
+      towards: resolvedTowards,
+      type,
+    });
+
+    // Deduplicate visually identical bus stop entries that lack stop letters / directions
+    if (isBusOnly && !resolvedStopLetter && !resolvedTowards) {
+      const genericKey = `${item.name.toLowerCase().trim()}|${areaSubtitle.toLowerCase()}`;
+      if (seenGenericBusKeys.has(genericKey)) continue;
+      seenGenericBusKeys.add(genericKey);
+    }
 
     const cleanTitle = item.name
       .toLowerCase()
       .replace(/\s+(underground|rail|dlr)\s+station$/i, '');
     const exactNameMatch = item.name.toLowerCase() === queryLower || cleanTitle === queryLower;
     const startsWithQuery = cleanTitle.startsWith(queryLower);
+    const tokenAdj = computeTokenRelevanceAdjustment(item.name, areaSubtitle, queryTokens);
 
     const rankScore =
       (coverage === 'core' ? 84 : 48) +
       (exactNameMatch ? 32 : startsWithQuery ? 14 : 0) +
       (isHub ? 18 : 0) +
-      Math.min(12, modes.length * 3);
+      Math.min(12, modes.length * 3) +
+      tokenAdj.bonus;
 
     results.push({
       location: {
         id: item.id,
         name: item.name,
-        area: buildLocationAreaSubtitle({
-          zone: item.zone,
-          modes,
-          stopLetter: item.stopLetter,
-          towards: item.towards,
-          type,
-        }),
+        area: areaSubtitle,
         type,
         coordinates: coords,
         modes,
         zone: item.zone,
-        stopLetter: item.stopLetter,
+        stopLetter: resolvedStopLetter,
         icsId: item.icsId,
       },
       rankScore,
@@ -382,16 +469,18 @@ export async function searchPlaces(
     const nameLower = poi.name.toLowerCase();
     const exactPoi = nameLower === queryLower;
     const startsPoi = nameLower.startsWith(queryLower);
+    const poiArea = areaBits.join(' · ') || 'Greater London';
+    const tokenAdj = computeTokenRelevanceAdjustment(poi.name, poiArea, queryTokens);
 
     results.push({
       location: {
         id,
         name: poi.name,
-        area: areaBits.join(' · ') || 'Greater London',
+        area: poiArea,
         type,
         coordinates: coords,
       },
-      rankScore: 76 + (exactPoi ? 30 : startsPoi ? 14 : 0),
+      rankScore: 76 + (exactPoi ? 30 : startsPoi ? 14 : 0) + tokenAdj.bonus,
     });
   }
 
@@ -454,7 +543,11 @@ export async function searchPlaces(
   }
 
   // 5. Nominatim London Venue + Street Address fallback (handles multi-token "Dishoom Shoreditch" & "221B Baker Street")
-  if (!looksLikePostcode && trimmed.length >= 3 && results.length < 2) {
+  const hasPrimaryTokenMatch =
+    queryTokens.length === 0 ||
+    results.some((r) => r.location.name.toLowerCase().includes(queryTokens[0]));
+
+  if (!looksLikePostcode && trimmed.length >= 3 && (results.length < 2 || !hasPrimaryTokenMatch)) {
     const fallbackAddresses = await searchLondonStreetAddressFallback(trimmed);
     for (const addr of fallbackAddresses) {
       const lat = Number(addr.lat);
@@ -479,16 +572,18 @@ export async function searchPlaces(
         'Greater London';
       const kind = formatOsmCategoryLabel(addr.type, addr.category);
       const isPoi = addr.category === 'amenity' || addr.category === 'tourism' || addr.category === 'shop' || addr.category === 'leisure';
+      const areaLabel = `${suburb} · ${kind}`;
+      const tokenAdj = computeTokenRelevanceAdjustment(shortTitle, areaLabel, queryTokens);
 
       results.push({
         location: {
           id,
           name: shortTitle,
-          area: `${suburb} · ${kind}`,
+          area: areaLabel,
           type: isPoi ? 'poi' : 'address',
           coordinates: coords,
         },
-        rankScore: 72,
+        rankScore: 78 + tokenAdj.bonus,
       });
     }
   }
@@ -1127,8 +1222,9 @@ async function normalizeAndEnrichJourneys(params: {
     env,
   } = params;
 
-  // Step 1: Convert raw TfL journeys into initial domain objects
+  // Step 1: Convert top 5 raw TfL journeys into initial domain objects (avoids enriching discarded 6th+ candidates)
   const initialJourneys: Journey[] = rawJourneys
+    .slice(0, 5)
     .map((rj, jIdx) => convertRawJourney(rj, jIdx, origin, destination, stepFreeRequired, baseFetchedAt, baseIsCached))
     .filter((j): j is Journey => Boolean(j && j.legs.length > 0));
 
@@ -1867,13 +1963,21 @@ function parseTflWalkSteps(rawSteps?: RawTflInstructionStep[]): WalkTurnStep[] {
       (/^(?:for\s+\d+\s+metres?|\d+\s+metres?)$/i.test(fallbackStreet) ? '' : fallbackStreet);
 
     const description = (() => {
-      if (!streetName) return heading;
+      if (!streetName) {
+        const cleanHeading = heading
+          .replace(/\s+(?:along|onto|on to|towards|into|through)$/i, '')
+          .trim();
+        if (!cleanHeading || /^continue$/i.test(cleanHeading)) {
+          return 'Continue straight';
+        }
+        return cleanHeading;
+      }
+      if (/^(?:enter|board|exit|leave)\s+/i.test(streetName)) {
+        return streetName.charAt(0).toUpperCase() + streetName.slice(1);
+      }
       if (heading.toLowerCase().includes(streetName.toLowerCase())) return heading;
       if (/\b(along|onto|on to|towards|into|through)$/i.test(heading)) {
         return `${heading} ${streetName}`;
-      }
-      if (/^enter\s+/i.test(streetName)) {
-        return streetName.charAt(0).toUpperCase() + streetName.slice(1);
       }
       return `${heading} onto ${streetName}`;
     })();
@@ -2411,7 +2515,7 @@ export async function getStopDepartureBoard(
 
   let stop = details.stop;
 
-  // If this is a closed bus stop with a known bus line, attach a verified open replacement stop!
+  // If this is a closed bus stop with a known bus line, attach a verified same-direction open replacement stop!
   if (
     stop.status?.category === 'reported_closure' &&
     stop.modes.includes('public-bus') &&
@@ -2419,30 +2523,59 @@ export async function getStopDepartureBoard(
     !stop.status.replacementStop
   ) {
     const primaryLine = stop.lines[0];
+    const targetId = normalizeStopId(stop);
     try {
-      const seqRes = await fetchTflJson<{
-        stopPointSequences?: Array<{ stopPoint?: SequenceStopCandidate[] }>;
-      }>(
-        `/Line/${encodeURIComponent(primaryLine)}/Route/Sequence/outbound`,
-        CACHE_TTL.ROUTE_SEQUENCE_SECONDS,
-        { env }
-      );
-      const seqStops = (seqRes.data.stopPointSequences || []).flatMap(
-        (seq) => seq.stopPoint || []
-      );
-      const rep = findVerifiedReplacementBusStop({
-        closedStop: stop,
-        lineId: primaryLine,
-        lineName: primaryLine.toUpperCase(),
-        direction: 'outbound',
-        sequenceStops: seqStops,
-        closedStopIds: new Set([normalizeStopId(stop)]),
-      });
-      if (rep) {
-        stop = {
-          ...stop,
-          status: { ...stop.status, replacementStop: rep },
-        };
+      const [outRes, inRes] = await Promise.allSettled([
+        fetchTflJson<{ stopPointSequences?: Array<{ stopPoint?: SequenceStopCandidate[] }> }>(
+          `/Line/${encodeURIComponent(primaryLine)}/Route/Sequence/outbound`,
+          CACHE_TTL.ROUTE_SEQUENCE_SECONDS,
+          { env }
+        ),
+        fetchTflJson<{ stopPointSequences?: Array<{ stopPoint?: SequenceStopCandidate[] }> }>(
+          `/Line/${encodeURIComponent(primaryLine)}/Route/Sequence/inbound`,
+          CACHE_TTL.ROUTE_SEQUENCE_SECONDS,
+          { env }
+        ),
+      ]);
+      const outboundStops =
+        outRes.status === 'fulfilled'
+          ? (outRes.value.data.stopPointSequences || []).flatMap((seq) => seq.stopPoint || [])
+          : [];
+      const inboundStops =
+        inRes.status === 'fulfilled'
+          ? (inRes.value.data.stopPointSequences || []).flatMap((seq) => seq.stopPoint || [])
+          : [];
+
+      const inInbound = Boolean(targetId && inboundStops.some((s) => s.id?.toUpperCase() === targetId));
+      const inOutbound = Boolean(targetId && outboundStops.some((s) => s.id?.toUpperCase() === targetId));
+
+      const matchedDir: 'inbound' | 'outbound' | null = inInbound
+        ? 'inbound'
+        : inOutbound
+          ? 'outbound'
+          : null;
+      const matchedStops =
+        matchedDir === 'inbound'
+          ? inboundStops
+          : matchedDir === 'outbound'
+            ? outboundStops
+            : [];
+
+      if (matchedDir && matchedStops.length > 0) {
+        const rep = findVerifiedReplacementBusStop({
+          closedStop: stop,
+          lineId: primaryLine,
+          lineName: primaryLine.toUpperCase(),
+          direction: matchedDir,
+          sequenceStops: matchedStops,
+          closedStopIds: new Set([targetId]),
+        });
+        if (rep) {
+          stop = {
+            ...stop,
+            status: { ...stop.status, replacementStop: rep },
+          };
+        }
       }
     } catch {
       // Optional enrichment; keep board responsive
@@ -2508,6 +2641,12 @@ export async function getNetworkStatusAndDisruptions(
 
   if (railStatusRes.status === 'fulfilled') {
     for (const rawLine of railStatusRes.value.data || []) {
+      if (
+        rawLine.modeName?.toLowerCase() === 'national-rail' &&
+        !LONDON_NATIONAL_RAIL_IDS.has(rawLine.id.toLowerCase())
+      ) {
+        continue;
+      }
       const mode = fromTflMode(rawLine.modeName, rawLine.id);
       if (modeFilter && mode !== modeFilter) continue;
 

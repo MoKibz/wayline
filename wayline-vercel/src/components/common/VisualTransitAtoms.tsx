@@ -19,7 +19,8 @@ import {
   TrainFront,
   X,
 } from 'lucide-react';
-import { MODE_COLOURS } from '@/domain/constants';
+import { LINE_COLOURS, MODE_COLOURS } from '@/domain/constants';
+import { shortenStationName } from '@/domain/disruptions';
 import { formatDistanceMetres } from '@/domain/geo';
 import type {
   Journey,
@@ -54,7 +55,12 @@ export function LineColorPill({
   colour?: string;
   muted?: boolean;
 }) {
-  const bg = muted ? '#3a404e' : colour || MODE_COLOURS[mode] || '#0ea5e9';
+  const resolvedColour =
+    colour ||
+    LINE_COLOURS[label.toLowerCase().replace(/\s+line$/i, '').trim()] ||
+    MODE_COLOURS[mode] ||
+    '#0ea5e9';
+  const bg = muted ? '#3a404e' : resolvedColour;
   const fg = muted ? '#ffffff' : contrastingInk(bg);
 
   return (
@@ -413,10 +419,10 @@ export function VerticalTubeSpine({
           >
             {/* Departure & arrival clock column */}
             <div className="flex w-10 shrink-0 flex-col justify-between text-[11px] font-medium tabular-nums">
-              <span style={{ color: isDone ? 'var(--wl-muted-track)' : 'var(--wl-muted)' }}>
+              <span className="text-[var(--wl-muted)]">
                 {formatLondonTime(leg.departureTime)}
               </span>
-              <span style={{ color: isDone ? 'var(--wl-muted-track)' : 'var(--wl-muted)' }}>
+              <span className="text-[var(--wl-muted)]">
                 {formatLondonTime(leg.arrivalTime)}
               </span>
             </div>
@@ -606,22 +612,34 @@ export function VerticalTubeSpine({
                 </ul>
               )}
 
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`truncate text-sm ${
-                    isDone ? 'text-[var(--wl-muted)]' : 'text-[var(--wl-text)]'
-                  }`}
-                >
-                  {leg.endLocation.name}
-                </span>
-                {leg.alightingStop?.stopLetter && (
-                  <LondonStopDisc
-                    letter={leg.alightingStop.stopLetter}
-                    isClosed={leg.alightingStopStatus?.category === 'reported_closure'}
-                  />
-                )}
-                <StopHealthGlyph category={leg.alightingStopStatus?.category} />
-              </div>
+              {(() => {
+                const nextLeg = legs[idx + 1];
+                const sameAsNextStart =
+                  Boolean(nextLeg) &&
+                  shortenStationName(leg.endLocation.name).toLowerCase() ===
+                    shortenStationName(nextLeg.startLocation.name).toLowerCase();
+                if (sameAsNextStart && !leg.alightingStop?.stopLetter) {
+                  return null;
+                }
+                return (
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`truncate text-sm ${
+                        isDone ? 'text-[var(--wl-muted)]' : 'text-[var(--wl-text)]'
+                      }`}
+                    >
+                      {leg.endLocation.name}
+                    </span>
+                    {leg.alightingStop?.stopLetter && (
+                      <LondonStopDisc
+                        letter={leg.alightingStop.stopLetter}
+                        isClosed={leg.alightingStopStatus?.category === 'reported_closure'}
+                      />
+                    )}
+                    <StopHealthGlyph category={leg.alightingStopStatus?.category} />
+                  </div>
+                );
+              })()}
             </div>
           </div>
         );

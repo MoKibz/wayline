@@ -25,6 +25,7 @@ import type {
   TransportMode,
 } from '@/domain/types';
 import {
+  applyColorSchemeToDocument,
   clearPersistedHistory,
   loadJourneyHistory,
   loadOfflineSession,
@@ -229,6 +230,8 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       loadOfflineSession(),
     ]);
 
+    applyColorSchemeToDocument(settings.theme);
+
     set({
       hydrated: true,
       settings,
@@ -428,19 +431,8 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       preferences: {
         ...state.preferences,
         profile,
-        stepFree: profile === 'step-free' ? true : state.preferences.stepFree,
-        allowedModes:
-          profile === 'bus-only'
-            ? ['public-bus']
-            : profile === 'rail-only'
-              ? []
-              : state.preferences.allowedModes.filter((m) =>
-                  profile === 'fastest' &&
-                  state.preferences.profile === 'bus-only' &&
-                  m === 'public-bus'
-                    ? false
-                    : true
-                ),
+        stepFree: profile === 'step-free',
+        allowedModes: profile === 'bus-only' ? ['public-bus'] : [],
       },
       planError: null,
     })),

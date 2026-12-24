@@ -128,7 +128,7 @@ export function SettingsAndSavedDialog({
           <span className="text-xs font-semibold text-[var(--wl-muted)]">
             Default route preference
           </span>
-          <div className="wl-no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-1.5">
             {PROFILE_FILTERS.map((f) => {
               const selected = settings.defaultProfile === f.id;
               return (

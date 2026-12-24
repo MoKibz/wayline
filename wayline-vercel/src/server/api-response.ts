@@ -54,9 +54,10 @@ export function enforceApiRateLimit(request: Request): NextResponse | null {
 }
 
 export async function enforceApiRateLimitAsync(
-  request: Request
+  request: Request,
+  limitOverride?: number
 ): Promise<NextResponse | null> {
-  const check = await checkRateLimitDistributed(request);
+  const check = await checkRateLimitDistributed(request, process.env, limitOverride);
   if (!check.allowed) {
     return NextResponse.json(
       {

@@ -41,23 +41,43 @@ async function readUpstashJson<T>(
   }
 }
 
+import { after } from 'next/server';
+
+const MAX_UPSTASH_PAYLOAD_BYTES = 256 * 1024;
+
+function scheduleBackground(task: () => Promise<void>): void {
+  try {
+    after(task);
+  } catch {
+    // Outside a Next.js request scope (e.g. unit tests / scripts)
+    void task();
+  }
+}
+
 function writeUpstashJson<T>(key: string, value: T, fetchedAt: string, ttlSeconds: number): void {
   const cfg = getUpstashConfig();
   if (!cfg || ttlSeconds <= 0) return;
   const payload = JSON.stringify({ value, fetchedAt });
-  void fetch(
-    `${cfg.url}/set/${encodeURIComponent(`wl:${key}`)}?EX=${Math.max(1, Math.round(ttlSeconds))}`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
-      body: payload,
-      signal: AbortSignal.timeout(800),
+  // Skip oversized responses (e.g. multi-MB bus disruption feeds) that exceed Upstash limits
+  if (payload.length > MAX_UPSTASH_PAYLOAD_BYTES) return;
+
+  scheduleBackground(async () => {
+    try {
+      await fetch(
+        `${cfg.url}/set/${encodeURIComponent(`wl:${key}`)}?EX=${Math.max(1, Math.round(ttlSeconds))}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            'Content-Type': 'text/plain; charset=utf-8',
+          },
+          body: payload,
+          signal: AbortSignal.timeout(800),
+        }
+      );
+    } catch {
+      // Non-fatal: L1 memory + Edge CDN still serve requests
     }
-  ).catch(() => {
-    // Non-fatal: L1 memory + Edge CDN still serve requests
   });
 }
 

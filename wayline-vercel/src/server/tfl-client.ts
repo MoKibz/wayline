@@ -264,7 +264,7 @@ export async function searchLondonPoisPhoton(query: string): Promise<PhotonPoiMa
         const response = await fetch(url.toString(), {
           headers: {
             Accept: 'application/json',
-            'User-Agent': 'WaylineLondonTransit/2.0',
+            'User-Agent': 'WaylineLondonTransit/1.0 (+https://wayline-wayline-vercel.vercel.app)',
           },
           signal: AbortSignal.timeout(2600),
         });
@@ -366,7 +366,7 @@ export async function searchLondonStreetAddressFallback(
         const response = await fetch(url.toString(), {
           headers: {
             Accept: 'application/json',
-            'User-Agent': 'WaylineLondonTransit/2.0',
+            'User-Agent': 'WaylineLondonTransit/1.0 (+https://wayline-wayline-vercel.vercel.app)',
           },
           signal: AbortSignal.timeout(3400),
         });

@@ -784,7 +784,7 @@ internal fun ActiveTurnHud(
         trip.positionSource == PositionSource.ESTIMATED_UNDERGROUND
       ) {
         val pose = Navigation3DEngine.resolveActiveVehiclePose(leg, trip, System.currentTimeMillis())
-        val nextName = pose?.nextStopName ?: leg.toName
+        val nextName = TransitEngine.shortenStationName(pose?.nextStopName ?: leg.toName)
         val nextIdx = pose?.nextStopIndex
         Row(
           modifier = Modifier

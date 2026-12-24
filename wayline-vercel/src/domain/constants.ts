@@ -143,7 +143,7 @@ export const DEFAULT_PREFERENCES: JourneyPreferences = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'dark',
+  theme: 'system',
   mapMode: '3d',
   reducedMotion: 'system',
   defaultProfile: 'fastest',
