@@ -1168,10 +1168,40 @@ async function normalizeAndEnrichJourneys(params: {
     ),
   ];
 
+  const endpointStopSet = new Set(endpointStopIds);
+  const RAIL_MODES = new Set<TransportMode>([
+    'tube',
+    'elizabeth-line',
+    'overground',
+    'dlr',
+    'tram',
+    'train',
+  ]);
+  const intermediateRailStopIds = [
+    ...new Set(
+      initialJourneys
+        .slice(0, 2)
+        .flatMap((j) =>
+          j.legs
+            .filter((l) => RAIL_MODES.has(l.mode))
+            .flatMap((l) =>
+              l.intermediateStops
+                .filter((s) => !s.coordinates)
+                .map((s) => (s.naptanId || s.id || '').toUpperCase())
+            )
+        )
+        .filter((id) => /^[A-Z0-9-]{4,36}$/.test(id) && !endpointStopSet.has(id))
+    ),
+  ].slice(0, 40);
+
   // Batch stop checks in chunks of 20 (TfL /StopPoint/{ids} limit)
   const stopBatches: string[][] = [];
   for (let i = 0; i < endpointStopIds.length; i += 20) {
     stopBatches.push(endpointStopIds.slice(i, i + 20));
+  }
+  const intermediateBatches: string[][] = [];
+  for (let i = 0; i < intermediateRailStopIds.length; i += 20) {
+    intermediateBatches.push(intermediateRailStopIds.slice(i, i + 20));
   }
 
   const dateParam =
@@ -1179,7 +1209,7 @@ async function normalizeAndEnrichJourneys(params: {
       ? params.preferences.date
       : undefined;
 
-  const [lineStatusResult, ...stopBatchResults] = await Promise.allSettled([
+  const [lineStatusResult, intermediateMetadataResults, ...stopBatchResults] = await Promise.allSettled([
     lineIds.length > 0
       ? fetchTflJson<RawTflLineStatusItem[]>(
           `/Line/${lineIds.join(',')}/Status${
@@ -1193,6 +1223,16 @@ async function normalizeAndEnrichJourneys(params: {
           fetchedAt: baseFetchedAt,
           isCached: false,
         }),
+    Promise.allSettled(
+      intermediateBatches.map((batch) => {
+        const joined = [...batch].sort().join(',');
+        return fetchTflJson<RawTflMatchedStop | RawTflMatchedStop[]>(
+          `/StopPoint/${joined}`,
+          CACHE_TTL.STOP_METADATA_SECONDS,
+          { env }
+        );
+      })
+    ),
     ...stopBatches.map(async (batch) => {
       const joined = [...batch].sort().join(',');
       const [detailsRes, disruptionsRes] = await Promise.allSettled([
@@ -1232,6 +1272,25 @@ async function normalizeAndEnrichJourneys(params: {
   const stopRecordMap = new Map<string, Stop>();
   const confirmedDisruptionStopIds = new Set<string>();
   const allStopReports: RawTflStopDisruption[] = [];
+
+  if (intermediateMetadataResults.status === 'fulfilled') {
+    for (const settled of intermediateMetadataResults.value) {
+      if (settled.status !== 'fulfilled') continue;
+      const rawList = Array.isArray(settled.value.data) ? settled.value.data : [settled.value.data];
+      for (const rawStop of rawList) {
+        const mapped = mapRawStopToDomain(rawStop);
+        if (mapped) {
+          stopRecordMap.set(normalizeStopId(mapped), mapped);
+          for (const child of rawStop?.children || []) {
+            const mappedChild = mapRawStopToDomain(child);
+            if (mappedChild) {
+              stopRecordMap.set(normalizeStopId(mappedChild), mappedChild);
+            }
+          }
+        }
+      }
+    }
+  }
 
   for (const batchSettled of stopBatchResults) {
     if (batchSettled.status !== 'fulfilled') {
@@ -1455,11 +1514,25 @@ async function normalizeAndEnrichJourneys(params: {
             alightingStopStatus.category === 'reported_closure' ||
             mergedDisruptions.some((d) => d.blocksLeg);
 
+          const hydratedIntermediateStops = leg.intermediateStops.map((stop) => {
+            if (stop.coordinates) return stop;
+            const lookupKey = normalizeStopId(stop);
+            const enriched = lookupKey ? stopRecordMap.get(lookupKey) : undefined;
+            if (!enriched?.coordinates) return stop;
+            return {
+              ...stop,
+              coordinates: enriched.coordinates,
+              stationNaptan: stop.stationNaptan || enriched.stationNaptan,
+              zone: stop.zone || enriched.zone,
+            };
+          });
+
           return {
             ...leg,
             direction,
             boardingStop: boardStop ? { ...boardStop, status: boardingStopStatus } : undefined,
             alightingStop: alightStop ? { ...alightStop, status: alightingStopStatus } : undefined,
+            intermediateStops: hydratedIntermediateStops,
             boardingStopStatus,
             alightingStopStatus,
             disruptions: mergedDisruptions,

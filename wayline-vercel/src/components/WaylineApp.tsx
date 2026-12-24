@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_LONDON_CENTER } from '@/domain/constants';
 import { formatDistanceMetres } from '@/domain/geo';
+import { isRailMode, resolveActiveVehiclePose } from '@/domain/navigation-3d';
 import { resolveReplanOrigin } from '@/domain/rerouting';
 import type {
   Journey,
@@ -159,6 +160,7 @@ function WaylineWorkspace() {
   const selectAlternativeJourney = useWaylineStore((s) => s.selectAlternativeJourney);
   const startActiveJourney = useWaylineStore((s) => s.startActiveJourney);
   const confirmJourneyAction = useWaylineStore((s) => s.confirmJourneyAction);
+  const syncUndergroundStop = useWaylineStore((s) => s.syncUndergroundStop);
   const applyRerouteResult = useWaylineStore((s) => s.applyRerouteResult);
   const acceptRerouteAndContinue = useWaylineStore((s) => s.acceptRerouteAndContinue);
   const revertRerouteToPrevious = useWaylineStore((s) => s.revertRerouteToPrevious);
@@ -1832,6 +1834,36 @@ function WaylineWorkspace() {
                         );
                       })()}
 
+                    {/* Honest Underground Rail Estimate + 1-Tap Station Sync Strip */}
+                    {phase === 'in_transit' &&
+                      isRailMode(activeLeg.mode) &&
+                      activeSession.progress.positionSource === 'estimated_underground' && (() => {
+                        const pose = resolveActiveVehiclePose({
+                          leg: activeLeg,
+                          progress: activeSession.progress,
+                          liveGps: null,
+                          nowMs: Date.now(),
+                        });
+                        const nextName = pose?.nextStopName || activeLeg.endLocation.name;
+                        const nextIdx = pose?.nextStopIndex ?? null;
+                        return (
+                          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#0ea5e9]/35 bg-[var(--wl-gps-surface)] px-3 py-1.5 text-[11px]">
+                            <span className="truncate font-semibold text-[var(--wl-text)]">
+                              Tunnel est. · Next: {nextName}
+                            </span>
+                            {nextIdx !== null && (
+                              <button
+                                type="button"
+                                onClick={() => syncUndergroundStop(nextIdx)}
+                                className="shrink-0 rounded-lg bg-[#0ea5e9] px-2.5 py-1 text-[11px] font-bold text-white hover:opacity-90"
+                              >
+                                At {nextName}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                     {/* Urban-canyon weak GPS notice when accuracy > 45m */}
                     {activeSession.progress.gpsLowAccuracy &&
                       activeSession.progress.lastKnownGps && (
@@ -1905,6 +1937,12 @@ function WaylineWorkspace() {
                           legs={activeSession.journey.legs}
                           activeLegIndex={activeSession.progress.currentLegIndex}
                           activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
+                          confirmedStopIndex={activeSession.progress.confirmedStopIndex ?? null}
+                          onSyncStop={
+                            phase === 'in_transit' && isRailMode(activeLeg.mode)
+                              ? syncUndergroundStop
+                              : undefined
+                          }
                         />
                       </div>
                     )}

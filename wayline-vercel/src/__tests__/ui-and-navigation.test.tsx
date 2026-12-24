@@ -331,4 +331,103 @@ describe('Wayline Production UI, Navigation Progress, Geolocation, Offline, 3D/2
     useWaylineStore.getState().onLiveGpsCoordinate({ lat: 51.5560, lon: 0.0110, accuracy: 12 });
     expect(useWaylineStore.getState().pendingOffRouteReplan).toBe(true);
   });
+
+  // Scenario 25: Underground Tube HUD shows Tunnel est. badge & supports 1-tap station sync
+  it('25. shows Tunnel est. badge and supports 1-tap station sync when underground on a Tube leg', async () => {
+    const tubeJourney: Journey = {
+      ...makeSampleJourney(),
+      id: 'test-tube-victoria',
+      origin: { id: '940GZZLUVIC', name: 'Victoria', type: 'station', coordinates: { lat: 51.4965, lon: -0.1447 } },
+      destination: { id: '940GZZLUKSX', name: "King's Cross", type: 'station', coordinates: { lat: 51.5308, lon: -0.1238 } },
+      estimatedDurationMinutes: 10,
+      walkingDurationMinutes: 0,
+      walkingDistanceMetres: 0,
+      legs: [
+        {
+          id: 'tube-vic-1',
+          mode: 'tube',
+          startLocation: { id: '940GZZLUVIC', name: 'Victoria', type: 'station', coordinates: { lat: 51.4965, lon: -0.1447 } },
+          endLocation: { id: '940GZZLUKSX', name: "King's Cross", type: 'station', coordinates: { lat: 51.5308, lon: -0.1238 } },
+          boardingStopId: '940GZZLUVIC',
+          alightingStopId: '940GZZLUKSX',
+          intermediateStops: [
+            { id: '940GZZLUOXC', name: 'Oxford Circus', coordinates: { lat: 51.5152, lon: -0.1419 }, modes: ['tube'], lines: ['victoria'] },
+            { id: '940GZZLUWRR', name: 'Warren Street', coordinates: { lat: 51.5246, lon: -0.1381 }, modes: ['tube'], lines: ['victoria'] },
+          ],
+          serviceId: 'victoria',
+          serviceName: 'Victoria',
+          lineColour: '#0098D8',
+          towards: 'Walthamstow Central',
+          instructionSummary: 'Take Victoria line towards Walthamstow Central',
+          detailedSteps: [],
+          departureTime: '2026-12-24T09:00:00Z',
+          arrivalTime: '2026-12-24T09:10:00Z',
+          estimatedDurationMinutes: 10,
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [-0.1447, 51.4965],
+              [-0.1419, 51.5152],
+              [-0.1381, 51.5246],
+              [-0.1238, 51.5308],
+            ],
+          },
+          disruptions: [],
+          obstacles: [],
+          isBlocked: false,
+        },
+      ],
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-0.1447, 51.4965],
+          [-0.1419, 51.5152],
+          [-0.1381, 51.5246],
+          [-0.1238, 51.5308],
+        ],
+      },
+    };
+
+    const boardedAt = Date.now() - 60_000;
+    useWaylineStore.setState({
+      recommendedJourney: tubeJourney,
+      screen: 'active',
+      liveGps: null,
+      activeSession: {
+        id: 'sess-tube-1',
+        journey: tubeJourney,
+        alternatives: [],
+        preferences: DEFAULT_PREFERENCES,
+        progress: {
+          currentLegIndex: 0,
+          phase: 'in_transit',
+          completedLegIndices: [],
+          startedAt: new Date(boardedAt).toISOString(),
+          legBoardedAt: boardedAt,
+          positionSource: 'estimated_underground',
+          legProgressFraction: 0.1,
+          liveRemainingStops: 3,
+          confirmations: [],
+        },
+        isActive: true,
+        useLiveLocation: false,
+        lastCheckedAt: new Date().toISOString(),
+        lastReroutedAt: null,
+        activeRerouteAlert: null,
+      },
+    });
+
+    render(<WaylineApp />);
+
+    expect(screen.getByText(/Tunnel est\./i)).toBeInTheDocument();
+    const syncBtn = screen.getByRole('button', { name: /At Oxford Circus/i });
+    fireEvent.click(syncBtn);
+
+    await waitFor(() => {
+      const progress = useWaylineStore.getState().activeSession?.progress;
+      expect(progress?.confirmedStopIndex).toBe(0);
+      expect(progress?.phase).toBe('in_transit');
+      expect(progress?.legProgressFraction ?? 0).toBeGreaterThan(0.4);
+    });
+  });
 });

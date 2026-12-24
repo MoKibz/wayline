@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { DEFAULT_PREFERENCES, DEFAULT_SETTINGS } from '@/domain/constants';
 import { classifyLondonCoverage, evaluateLiveGpsProgress } from '@/domain/geo';
+import {
+  isRailMode,
+  resolveActiveVehiclePose,
+  splitPolylineByFraction,
+} from '@/domain/navigation-3d';
 import { applyManualConfirmation } from '@/domain/rerouting';
 import { isTransitLeg } from '@/domain/scoring';
 import type {
@@ -138,6 +143,8 @@ export interface WaylineState {
 
   startActiveJourney: (useLiveLocation?: boolean) => void;
   confirmJourneyAction: (action: ManualConfirmationAction) => void;
+  syncUndergroundStop: (stopIndex: number) => void;
+  tickUndergroundProgress: (nowMs?: number) => void;
   setLiveLocationTracking: (enabled: boolean) => void;
   recordGpsFix: (coords: Coordinates & { accuracy: number }) => void;
   applyRerouteResult: (result: RerouteResult) => void;
@@ -347,10 +354,47 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
         return;
       }
 
+      const curLeg = session.journey.legs[decision.nextProgress.currentLegIndex];
+      let resolvedProgress = decision.nextProgress;
+      if (curLeg && decision.nextProgress.phase === 'in_transit' && isRailMode(curLeg.mode)) {
+        const nowMs = Date.now();
+        const pose = resolveActiveVehiclePose({
+          leg: curLeg,
+          progress: decision.nextProgress,
+          liveGps: pt,
+          liveGpsAccuracyM: coords.accuracy ?? null,
+          liveGpsTimestampMs: decision.nextProgress.lastKnownGps?.timestamp ?? nowMs,
+          nowMs,
+        });
+        if (pose?.source === 'estimated_underground') {
+          const split = splitPolylineByFraction(curLeg.geometry.coordinates, pose.fraction);
+          resolvedProgress = {
+            ...session.progress,
+            lastKnownGps: decision.nextProgress.lastKnownGps,
+            snappedPoint: split?.snapped ?? pose.point,
+            travelledLegCoords: split?.travelled ?? session.progress.travelledLegCoords,
+            remainingLegCoords: split?.remaining ?? session.progress.remainingLegCoords,
+            legProgressFraction: pose.fraction,
+            liveRemainingStops: pose.remainingStops ?? session.progress.liveRemainingStops,
+            positionSource: 'estimated_underground',
+          };
+        } else {
+          resolvedProgress = { ...decision.nextProgress, positionSource: 'gps' };
+        }
+      } else {
+        resolvedProgress = {
+          ...decision.nextProgress,
+          positionSource:
+            coords.accuracy !== undefined && coords.accuracy > 45
+              ? session.progress.positionSource
+              : 'gps',
+        };
+      }
+
       const updatedSession: JourneySession = {
         ...session,
         useLiveLocation: true,
-        progress: decision.nextProgress,
+        progress: resolvedProgress,
       };
       void persistOfflineSession(updatedSession);
       set({
@@ -562,6 +606,90 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       progress: nextProgress,
     };
     void persistOfflineSession(updatedSession);
+    set({ activeSession: updatedSession });
+  },
+
+  syncUndergroundStop: (stopIndex) => {
+    const state = get();
+    const session = state.activeSession;
+    if (!session?.isActive) return;
+    const leg = session.journey.legs[session.progress.currentLegIndex];
+    if (!leg || session.progress.phase !== 'in_transit' || !isRailMode(leg.mode)) return;
+    if (stopIndex < 0 || stopIndex >= leg.intermediateStops.length) return;
+
+    const nowMs = Date.now();
+    const anchoredProgress = {
+      ...session.progress,
+      confirmedStopIndex: stopIndex,
+      confirmedStopAt: nowMs,
+      legBoardedAt: session.progress.legBoardedAt ?? nowMs,
+    };
+    const pose = resolveActiveVehiclePose({
+      leg,
+      progress: anchoredProgress,
+      liveGps: null,
+      nowMs,
+    });
+    if (!pose) return;
+
+    const split = splitPolylineByFraction(leg.geometry.coordinates, pose.fraction);
+    const updatedSession: JourneySession = {
+      ...session,
+      progress: {
+        ...anchoredProgress,
+        snappedPoint: split?.snapped ?? pose.point,
+        travelledLegCoords: split?.travelled,
+        remainingLegCoords: split?.remaining,
+        legProgressFraction: pose.fraction,
+        liveRemainingStops: pose.remainingStops ?? undefined,
+        positionSource: pose.source,
+      },
+    };
+    void persistOfflineSession(updatedSession);
+    set({ activeSession: updatedSession });
+  },
+
+  tickUndergroundProgress: (nowMs = Date.now()) => {
+    const state = get();
+    const session = state.activeSession;
+    if (!session?.isActive) return;
+    const leg = session.journey.legs[session.progress.currentLegIndex];
+    if (!leg || session.progress.phase !== 'in_transit' || !isRailMode(leg.mode)) return;
+
+    const lastGps = session.progress.lastKnownGps;
+    const pose = resolveActiveVehiclePose({
+      leg,
+      progress: session.progress,
+      liveGps: state.liveGps ?? (lastGps ? { lat: lastGps.lat, lon: lastGps.lon } : null),
+      liveGpsAccuracyM: lastGps?.accuracy ?? null,
+      liveGpsTimestampMs: lastGps?.timestamp ?? null,
+      nowMs,
+    });
+    if (!pose || pose.source !== 'estimated_underground') {
+      if (pose?.source === 'gps' && session.progress.positionSource !== 'gps') {
+        set({
+          activeSession: {
+            ...session,
+            progress: { ...session.progress, positionSource: 'gps' },
+          },
+        });
+      }
+      return;
+    }
+
+    const split = splitPolylineByFraction(leg.geometry.coordinates, pose.fraction);
+    const updatedSession: JourneySession = {
+      ...session,
+      progress: {
+        ...session.progress,
+        snappedPoint: split?.snapped ?? pose.point,
+        travelledLegCoords: split?.travelled,
+        remainingLegCoords: split?.remaining,
+        legProgressFraction: pose.fraction,
+        liveRemainingStops: pose.remainingStops ?? undefined,
+        positionSource: 'estimated_underground',
+      },
+    };
     set({ activeSession: updatedSession });
   },
 

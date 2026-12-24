@@ -4,7 +4,16 @@ import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DEFAULT_LONDON_CENTER, MODE_COLOURS } from '@/domain/constants';
-import { formatDistanceMetres, isValidCoordinates } from '@/domain/geo';
+import { formatDistanceMetres, haversineMetres, isValidCoordinates } from '@/domain/geo';
+import {
+  buildExtrusionScene,
+  computeChaseCamera,
+  resolveActiveVehiclePose,
+  samplePolylineByFraction,
+  shortestAngleDeltaDeg,
+  shouldUseXRayMode,
+  type ActiveVehiclePose,
+} from '@/domain/navigation-3d';
 import type { Coordinates, Journey, JourneySession, NearbyStop } from '@/domain/types';
 
 // OpenFreeMap OpenMapTiles vector styles (identical 3D extruded building source to Wayline Android)
@@ -85,6 +94,10 @@ export default function LondonMapCanvas({
   const reducedMotionRef = useRef(reducedMotion);
   const onUserDragRef = useRef(onUserDrag);
   const onSelectStopRef = useRef(onSelectStop);
+  const prevPoseRef = useRef<ActiveVehiclePose | null>(null);
+  const chaseBearingRef = useRef<number | null>(null);
+  const lastCameraTargetRef = useRef<{ center: Coordinates; bearing: number; key: string } | null>(null);
+  const appliedXRayRef = useRef<boolean | null>(null);
 
   const [styleReady, setStyleReady] = useState(false);
   const [tileWarning, setTileWarning] = useState(false);
@@ -168,6 +181,9 @@ export default function LondonMapCanvas({
         'wayline-walk',
         'wayline-active-walk',
         'wayline-transit',
+        'wayline-3d-shadows',
+        'wayline-3d-stations',
+        'wayline-3d-vehicles',
         'wayline-stops',
         'wayline-glider',
       ];
@@ -252,6 +268,21 @@ export default function LondonMapCanvas({
         });
       }
 
+      // Subsurface Tube tunnel casing (revealed cleanly during X-Ray 3D Tube mode)
+      if (!map.getLayer('wayline-tunnel-casing-layer')) {
+        map.addLayer({
+          id: 'wayline-tunnel-casing-layer',
+          type: 'line',
+          source: 'wayline-transit',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#0a1628',
+            'line-width': 24,
+            'line-opacity': 0,
+          },
+        });
+      }
+
       // 3-layer luminous TfL transit ribbon (outer halo + contrast casing + official TfL core)
       if (!map.getLayer('wayline-transit-glow')) {
         map.addLayer({
@@ -290,6 +321,45 @@ export default function LondonMapCanvas({
             'line-color': ['get', 'colour'],
             'line-width': 5.4,
             'line-opacity': 1,
+          },
+        });
+      }
+
+      // 3D Mode-Aware Navigation layers: vehicle ground shadow + 3D station pillars + 3D extruded bus/train/beacon
+      if (!map.getLayer('wayline-3d-shadow-layer')) {
+        map.addLayer({
+          id: 'wayline-3d-shadow-layer',
+          type: 'fill',
+          source: 'wayline-3d-shadows',
+          paint: {
+            'fill-color': '#000000',
+            'fill-opacity': 0.3,
+          },
+        });
+      }
+      if (!map.getLayer('wayline-3d-stations-layer')) {
+        map.addLayer({
+          id: 'wayline-3d-stations-layer',
+          type: 'fill-extrusion',
+          source: 'wayline-3d-stations',
+          paint: {
+            'fill-extrusion-color': ['get', 'color'],
+            'fill-extrusion-base': ['get', 'base'],
+            'fill-extrusion-height': ['get', 'height'],
+            'fill-extrusion-opacity': 0.94,
+          },
+        });
+      }
+      if (!map.getLayer('wayline-3d-vehicles-layer')) {
+        map.addLayer({
+          id: 'wayline-3d-vehicles-layer',
+          type: 'fill-extrusion',
+          source: 'wayline-3d-vehicles',
+          paint: {
+            'fill-extrusion-color': ['get', 'color'],
+            'fill-extrusion-base': ['get', 'base'],
+            'fill-extrusion-height': ['get', 'height'],
+            'fill-extrusion-opacity': 0.98,
           },
         });
       }
@@ -341,6 +411,7 @@ export default function LondonMapCanvas({
         });
       }
 
+      appliedXRayRef.current = null;
       setStyleReady(true);
       setTileWarning(false);
     };
@@ -401,19 +472,21 @@ export default function LondonMapCanvas({
       youMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
+      appliedXRayRef.current = null;
       setStyleReady(false);
     };
   }, [isDark]);
 
-  // 2. Toggle 3D buildings & pitch cleanly
+  // 2. Toggle 3D buildings & pitch cleanly (yields to Effect 4c during active 3D chase/X-Ray!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
+    if (activeSession?.isActive && is3D) return;
     if (map.getLayer('wayline-3d-buildings')) {
       map.setPaintProperty(
         'wayline-3d-buildings',
         'fill-extrusion-opacity',
-        is3D ? ['interpolate', ['linear'], ['zoom'], 13.3, 0, 14.1, 0.9] : 0
+        is3D ? ['interpolate', ['linear'], ['zoom'], 13.3, 0, 14.1, 0.85] : 0
       );
     }
     const z = map.getZoom();
@@ -424,7 +497,7 @@ export default function LondonMapCanvas({
       bearing: is3D ? -10 : 0,
       duration: reducedMotion ? 0 : 360,
     });
-  }, [is3D, styleReady, journey, reducedMotion]);
+  }, [is3D, styleReady, journey, activeSession?.isActive, reducedMotion]);
 
   // 3. Step zoom (+ / - rail buttons)
   useEffect(() => {
@@ -676,8 +749,19 @@ export default function LondonMapCanvas({
       });
     setData('wayline-nearby-stops', nearbyFeatures);
 
-    // Live "You" directional beacon (dot + compass cone + non-overlapping "You" pill cleanly below!)
-    if (liveGps && isValidCoordinates(liveGps)) {
+    // Live "You" directional beacon (hidden only while riding inside a 3D Bus or 3D Tube/Rail vehicle!)
+    const activeTransitLeg = activeSession?.isActive
+      ? activeSession.journey.legs[activeSession.progress.currentLegIndex]
+      : null;
+    const hideFlatYouFor3DVehicle = Boolean(
+      is3D &&
+        activeSession?.isActive &&
+        activeSession.progress.phase === 'in_transit' &&
+        activeTransitLeg &&
+        activeTransitLeg.mode !== 'walking'
+    );
+
+    if (liveGps && isValidCoordinates(liveGps) && !hideFlatYouFor3DVehicle) {
       if (!youMarkerRef.current) {
         const wrap = document.createElement('div');
         wrap.className = 'wl-you-wrap';
@@ -719,7 +803,232 @@ export default function LondonMapCanvas({
       youMarkerRef.current = null;
       youConeRef.current = null;
     }
-  }, [journey, activeSession, mutedPreviousJourney, nearbyStops, liveGps, styleReady, isDark]);
+  }, [journey, activeSession, mutedPreviousJourney, nearbyStops, liveGps, styleReady, isDark, is3D]);
+
+  // 4c. Mode-Aware 3D Vehicles, X-Ray Glass Layer Ordering & Rear-Top Chase Camera
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReady) return;
+
+    const clear3DScene = () => {
+      const emptyFc: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+      (map.getSource('wayline-3d-vehicles') as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+      (map.getSource('wayline-3d-shadows') as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+      (map.getSource('wayline-3d-stations') as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+    };
+
+    const applyXRayMode = (isXRay: boolean) => {
+      if (appliedXRayRef.current === isXRay) return;
+      appliedXRayRef.current = isXRay;
+
+      if (map.getLayer('wayline-3d-buildings')) {
+        try {
+          if (isXRay && map.getLayer('wayline-stops-layer')) {
+            // Move translucent glass buildings ABOVE 3D train & station pillars so MapLibre's depth buffer never erases them!
+            map.moveLayer('wayline-3d-buildings', 'wayline-stops-layer');
+          } else if (!isXRay && map.getLayer('wayline-muted-line')) {
+            // Keep routes & 3D bus cleanly visible above architectural towers in Walk/Bus/Overview modes
+            map.moveLayer('wayline-3d-buildings', 'wayline-muted-line');
+          }
+        } catch {
+          // Layer may not exist on fallback basemaps
+        }
+        map.setPaintProperty(
+          'wayline-3d-buildings',
+          'fill-extrusion-color',
+          isXRay
+            ? isDark
+              ? '#24324a'
+              : '#cbd5e1'
+            : isDark
+              ? '#1e232d'
+              : '#dadfe7'
+        );
+        map.setPaintProperty(
+          'wayline-3d-buildings',
+          'fill-extrusion-opacity',
+          !is3D
+            ? 0
+            : isXRay
+              ? 0.24
+              : ['interpolate', ['linear'], ['zoom'], 13.3, 0, 14.1, 0.85]
+        );
+      }
+      if (map.getLayer('wayline-tunnel-casing-layer')) {
+        map.setPaintProperty('wayline-tunnel-casing-layer', 'line-opacity', isXRay ? 0.78 : 0);
+      }
+      if (map.getLayer('wayline-transit-glow')) {
+        map.setPaintProperty('wayline-transit-glow', 'line-width', isXRay ? 22 : 16);
+        map.setPaintProperty('wayline-transit-glow', 'line-opacity', isXRay ? 0.48 : 0.34);
+      }
+    };
+
+    if (!activeSession?.isActive || !is3D) {
+      clear3DScene();
+      applyXRayMode(false);
+      prevPoseRef.current = null;
+      chaseBearingRef.current = null;
+      lastCameraTargetRef.current = null;
+      return;
+    }
+
+    const activeLeg = activeSession.journey.legs[activeSession.progress.currentLegIndex];
+    if (!activeLeg || activeLeg.geometry.coordinates.length < 2) {
+      clear3DScene();
+      applyXRayMode(false);
+      return;
+    }
+
+    const lastGps = activeSession.progress.lastKnownGps;
+    const renderPose = (pose: ActiveVehiclePose, allowCamera: boolean) => {
+      const xRay = shouldUseXRayMode({
+        is3D,
+        phase: activeSession.progress.phase,
+        mode: activeLeg.mode,
+        source: pose.source,
+      });
+      applyXRayMode(xRay);
+
+      const scene = buildExtrusionScene({
+        leg: activeLeg,
+        pose,
+        phase: activeSession.progress.phase,
+        is3D,
+        isDark,
+      });
+      (map.getSource('wayline-3d-vehicles') as maplibregl.GeoJSONSource | undefined)?.setData(scene.vehicles);
+      (map.getSource('wayline-3d-shadows') as maplibregl.GeoJSONSource | undefined)?.setData(scene.shadows);
+      (map.getSource('wayline-3d-stations') as maplibregl.GeoJSONSource | undefined)?.setData(scene.stations);
+
+      if (allowCamera && followUser) {
+        const cam = computeChaseCamera({
+          pose,
+          mode: activeLeg.mode,
+          phase: activeSession.progress.phase,
+          is3D,
+          compassHeadingDeg: liveHeadingRef.current,
+          previousBearingDeg: chaseBearingRef.current,
+          isStationary: (lastGps?.speedMps ?? 0) < 0.4,
+        });
+        chaseBearingRef.current = cam.bearing;
+
+        const modeKey = `${activeSession.journey.id}:${activeSession.progress.currentLegIndex}:${activeSession.progress.phase}:${recenterTick}`;
+        const prevCam = lastCameraTargetRef.current;
+        const distShift = prevCam ? haversineMetres(prevCam.center, cam.center) : 999;
+        const bearingShift = prevCam
+          ? Math.abs(shortestAngleDeltaDeg(prevCam.bearing, cam.bearing))
+          : 999;
+
+        if (!prevCam || prevCam.key !== modeKey || distShift > 4 || bearingShift > 4) {
+          lastCameraTargetRef.current = {
+            center: cam.center,
+            bearing: cam.bearing,
+            key: modeKey,
+          };
+          map.easeTo({
+            center: [cam.center.lon, cam.center.lat],
+            zoom: cam.zoom,
+            pitch: cam.pitch,
+            bearing: cam.bearing,
+            padding: {
+              top: Math.max(72, topPaddingPx),
+              bottom: Math.max(190, bottomPaddingPx),
+              left: 36,
+              right: 48,
+            },
+            duration: reducedMotion ? 0 : 600,
+          });
+        }
+      }
+    };
+
+    const initialPose = resolveActiveVehiclePose({
+      leg: activeLeg,
+      progress: activeSession.progress,
+      liveGps: liveGps ?? (lastGps ? { lat: lastGps.lat, lon: lastGps.lon } : null),
+      liveGpsAccuracyM: lastGps?.accuracy ?? null,
+      liveGpsTimestampMs: lastGps?.timestamp ?? null,
+      nowMs: Date.now(),
+    });
+    if (!initialPose) {
+      clear3DScene();
+      return;
+    }
+
+    let rafId: number | null = null;
+    let intervalId: number | null = null;
+
+    if (initialPose.source === 'estimated_underground' && !reducedMotion) {
+      // Smooth 4 Hz underground train glide along the TfL curve (0% CPU when tab is hidden)
+      renderPose(initialPose, true);
+      prevPoseRef.current = initialPose;
+      intervalId = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const freshPose = resolveActiveVehiclePose({
+          leg: activeLeg,
+          progress: activeSession.progress,
+          liveGps: liveGps ?? (lastGps ? { lat: lastGps.lat, lon: lastGps.lon } : null),
+          liveGpsAccuracyM: lastGps?.accuracy ?? null,
+          liveGpsTimestampMs: lastGps?.timestamp ?? null,
+          nowMs: Date.now(),
+        });
+        if (freshPose) {
+          prevPoseRef.current = freshPose;
+          renderPose(freshPose, true);
+        }
+      }, 250);
+    } else if (
+      !reducedMotion &&
+      prevPoseRef.current &&
+      haversineMetres(prevPoseRef.current.point, initialPose.point) > 1 &&
+      haversineMetres(prevPoseRef.current.point, initialPose.point) < 600
+    ) {
+      // Event-driven 650ms surface glide between GPS fixes, then 0% idle CPU!
+      const startPose = prevPoseRef.current;
+      const startFrac = startPose.fraction;
+      const endFrac = initialPose.fraction;
+      const t0 = performance.now();
+      const durationMs = 650;
+      let cameraUpdated = false;
+
+      const stepFrame = (now: number) => {
+        const u = Math.min(1, (now - t0) / durationMs);
+        const eased = 1 - Math.pow(1 - u, 3);
+        const interpFrac = startFrac + (endFrac - startFrac) * eased;
+        const sampled = samplePolylineByFraction(activeLeg.geometry.coordinates, interpFrac);
+        const framePose: ActiveVehiclePose = sampled
+          ? { ...initialPose, ...sampled }
+          : initialPose;
+        renderPose(framePose, !cameraUpdated);
+        cameraUpdated = true;
+        if (u < 1) {
+          rafId = window.requestAnimationFrame(stepFrame);
+        } else {
+          prevPoseRef.current = initialPose;
+        }
+      };
+      rafId = window.requestAnimationFrame(stepFrame);
+    } else {
+      renderPose(initialPose, true);
+      prevPoseRef.current = initialPose;
+    }
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [
+    activeSession,
+    liveGps,
+    followUser,
+    is3D,
+    isDark,
+    reducedMotion,
+    recenterTick,
+    topPaddingPx,
+    bottomPaddingPx,
+    styleReady,
+  ]);
 
   // 4b. Keep compass heading cone smoothly aligned with device heading & map rotation
   useEffect(() => {
@@ -792,10 +1101,11 @@ export default function LondonMapCanvas({
     };
   }, [journey, activeSession?.isActive, replayTick, reducedMotion, styleReady]);
 
-  // 6. Pitch-safe framing inside exact measured viewport window (topPaddingPx .. bottomPaddingPx)
+  // 6. Pitch-safe framing inside exact measured viewport window (yields to 3D chase camera when active in 3D!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
+    if (activeSession?.isActive && is3D && followUser) return;
 
     const coords: [number, number][] = [];
     if (activeSession?.isActive) {
@@ -886,6 +1196,7 @@ export default function LondonMapCanvas({
     if (!followUser) return;
 
     if (activeSession?.isActive) {
+      if (is3D) return; // Handled smoothly by Effect 4c rear-top 3D chase camera!
       const rem = activeSession.progress.remainingLegCoords?.slice(0, 6) ?? [];
       const bounds = new maplibregl.LngLatBounds([liveGps.lon, liveGps.lat], [liveGps.lon, liveGps.lat]);
       for (const pt of rem) bounds.extend(pt);

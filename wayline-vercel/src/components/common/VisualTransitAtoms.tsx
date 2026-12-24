@@ -381,10 +381,14 @@ export function VerticalTubeSpine({
   legs,
   activeLegIndex = null,
   activeWalkStepIndex = null,
+  confirmedStopIndex = null,
+  onSyncStop,
 }: {
   legs: JourneyLeg[];
   activeLegIndex?: number | null;
   activeWalkStepIndex?: number | null;
+  confirmedStopIndex?: number | null;
+  onSyncStop?: (stopIndex: number) => void;
 }) {
   const [expandedLegId, setExpandedLegId] = useState<string | null>(null);
 
@@ -552,18 +556,53 @@ export function VerticalTubeSpine({
 
               {stopsOpen && leg.intermediateStops.length > 0 && (
                 <ul className="my-1 flex flex-col gap-1 pl-1.5">
-                  {leg.intermediateStops.map((stop, sIdx) => (
-                    <li
-                      key={`${stop.id}-${sIdx}`}
-                      className="flex items-center gap-2 text-xs text-[var(--wl-muted)]"
-                    >
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: lineColour }}
-                      />
-                      <span className="truncate">{stop.name}</span>
-                    </li>
-                  ))}
+                  {leg.intermediateStops.map((stop, sIdx) => {
+                    const canSync = Boolean(isActive && onSyncStop && leg.mode !== 'walking');
+                    const isPassed =
+                      isActive &&
+                      typeof confirmedStopIndex === 'number' &&
+                      sIdx <= confirmedStopIndex;
+                    return (
+                      <li key={`${stop.id}-${sIdx}`}>
+                        {canSync ? (
+                          <button
+                            type="button"
+                            onClick={() => onSyncStop?.(sIdx)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors hover:bg-[var(--wl-surface-elevated)]"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: isPassed ? '#16a34a' : lineColour,
+                                }}
+                              />
+                              <span
+                                className={`truncate ${
+                                  isPassed
+                                    ? 'text-[var(--wl-muted)] line-through'
+                                    : 'font-medium text-[var(--wl-text)]'
+                                }`}
+                              >
+                                {stop.name}
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[10px] font-semibold text-[#0ea5e9]">
+                              {isPassed ? 'Passed' : 'Tap to sync'}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-2 text-xs text-[var(--wl-muted)]">
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: lineColour }}
+                            />
+                            <span className="truncate">{stop.name}</span>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
 

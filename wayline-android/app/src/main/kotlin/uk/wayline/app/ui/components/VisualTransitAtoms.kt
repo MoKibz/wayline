@@ -502,6 +502,8 @@ fun VerticalTubeSpine(
   legs: List<JourneyLegModel>,
   activeLegIndex: Int? = null,
   activeWalkStepIndex: Int? = null,
+  confirmedStopIndex: Int? = null,
+  onSyncStop: ((Int) -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   val palette = LocalWaylinePalette.current
@@ -722,24 +724,52 @@ fun VerticalTubeSpine(
                 .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
               verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-              leg.intermediateStops.forEach { stop ->
+              leg.intermediateStops.forEachIndexed { sIdx, stop ->
+                val canSync = isActive && onSyncStop != null && leg.mode != TransportMode.WALK
+                val isPassed = isActive && confirmedStopIndex != null && sIdx <= confirmedStopIndex
                 Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                      if (canSync && onSyncStop != null) {
+                        Modifier.clickable { onSyncStop(sIdx) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                      } else {
+                        Modifier
+                      }
+                    ),
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                  Box(
-                    modifier = Modifier
-                      .size(5.dp)
-                      .clip(CircleShape)
-                      .background(lineColor)
-                  )
-                  Text(
-                    text = stop.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                  )
+                  Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                    Box(
+                      modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (isPassed) StatusClear else lineColor)
+                    )
+                    Text(
+                      text = stop.name,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (canSync && !isPassed) FontWeight.Medium else FontWeight.Normal
+                      ),
+                      color = if (canSync && !isPassed) palette.text else palette.subtle,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                  if (canSync) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = if (isPassed) "Passed" else "Tap to sync",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = if (isPassed) StatusClear else LiveGpsBlue
+                    )
+                  }
                 }
               }
             }

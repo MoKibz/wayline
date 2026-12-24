@@ -969,4 +969,152 @@ describe('Wayline Domain, TfL Integration & Internal API Scenarios', () => {
     expect(boardJson.arrivals).toHaveLength(1);
     expect(boardJson.arrivals[0].lineName).toBe('159');
   });
+
+  // Scenario 26: Hydrates real coordinates on rail/Tube intermediateStops via cached /StopPoint/{ids} batch
+  it('26. hydrates real coordinates on rail/Tube intermediateStops via cached /StopPoint/{ids} batch', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/Journey/JourneyResults/')) {
+        return jsonResponse({
+          journeys: [
+            {
+              startDateTime: '2026-12-24T09:00:00Z',
+              arrivalDateTime: '2026-12-24T09:10:00Z',
+              duration: 10,
+              legs: [
+                {
+                  duration: 10,
+                  mode: { id: 'tube', name: 'tube' },
+                  departureTime: '2026-12-24T09:00:00Z',
+                  arrivalTime: '2026-12-24T09:10:00Z',
+                  departurePoint: {
+                    naptanId: '940GZZLUVIC',
+                    commonName: 'Victoria Underground Station',
+                    lat: 51.4965,
+                    lon: -0.1447,
+                  },
+                  arrivalPoint: {
+                    naptanId: '940GZZLUKSX',
+                    commonName: "King's Cross St. Pancras Underground Station",
+                    lat: 51.5308,
+                    lon: -0.1238,
+                  },
+                  routeOptions: [
+                    {
+                      name: 'Victoria',
+                      lineIdentifier: { id: 'victoria', name: 'Victoria' },
+                      directions: ['Walthamstow Central'],
+                    },
+                  ],
+                  path: {
+                    lineString: '[[51.4965,-0.1447],[51.5067,-0.1428],[51.5152,-0.1419],[51.5246,-0.1381],[51.5308,-0.1238]]',
+                    // Real TfL JourneyResults returns Identifier objects without lat/lon
+                    stopPoints: [
+                      { id: '940GZZLUOXC', name: 'Oxford Circus Underground Station' },
+                      { id: '940GZZLUWRR', name: 'Warren Street Underground Station' },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('/Line/victoria/Status')) {
+        return jsonResponse([{ id: 'victoria', name: 'Victoria', lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: 'Good Service' }] }]);
+      }
+      if (url.includes('/StopPoint/') && url.includes('/Disruption')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/StopPoint/')) {
+        const items = [];
+        if (url.includes('940GZZLUVIC')) {
+          items.push({ naptanId: '940GZZLUVIC', commonName: 'Victoria Underground Station', lat: 51.4965, lon: -0.1447, modes: ['tube'] });
+        }
+        if (url.includes('940GZZLUKSX')) {
+          items.push({ naptanId: '940GZZLUKSX', commonName: "King's Cross St. Pancras Underground Station", lat: 51.5308, lon: -0.1238, modes: ['tube'] });
+        }
+        if (url.includes('940GZZLUOXC')) {
+          items.push({ naptanId: '940GZZLUOXC', commonName: 'Oxford Circus Underground Station', lat: 51.5152, lon: -0.1419, modes: ['tube'] });
+        }
+        if (url.includes('940GZZLUWRR')) {
+          items.push({ naptanId: '940GZZLUWRR', commonName: 'Warren Street Underground Station', lat: 51.5246, lon: -0.1381, modes: ['tube'] });
+        }
+        return jsonResponse(items);
+      }
+      return jsonResponse({});
+    });
+
+    const planned = await planJourneys({
+      origin: { id: '940GZZLUVIC', name: 'Victoria', type: 'station', coordinates: { lat: 51.4965, lon: -0.1447 } },
+      destination: { id: '940GZZLUKSX', name: "King's Cross", type: 'station', coordinates: { lat: 51.5308, lon: -0.1238 } },
+      preferences: DEFAULT_PREFERENCES,
+    });
+
+    const tubeLeg = planned.recommended?.legs.find((l) => l.mode === 'tube');
+    expect(tubeLeg).toBeDefined();
+    expect(tubeLeg!.intermediateStops).toHaveLength(2);
+    expect(tubeLeg!.intermediateStops[0].coordinates).toEqual({ lat: 51.5152, lon: -0.1419 });
+    expect(tubeLeg!.intermediateStops[1].coordinates).toEqual({ lat: 51.5246, lon: -0.1381 });
+  });
+
+  // Scenario 27: Graceful degradation when intermediate /StopPoint lookup fails (never fabricates coordinates)
+  it('27. keeps journey planning intact and omits coordinates (never fabricating them) when intermediate /StopPoint lookup fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/Journey/JourneyResults/')) {
+        return jsonResponse({
+          journeys: [
+            {
+              startDateTime: '2026-12-24T09:00:00Z',
+              arrivalDateTime: '2026-12-24T09:10:00Z',
+              duration: 10,
+              legs: [
+                {
+                  duration: 10,
+                  mode: { id: 'tube', name: 'tube' },
+                  departureTime: '2026-12-24T09:00:00Z',
+                  arrivalTime: '2026-12-24T09:10:00Z',
+                  departurePoint: { naptanId: '940GZZLUVIC', commonName: 'Victoria', lat: 51.4965, lon: -0.1447 },
+                  arrivalPoint: { naptanId: '940GZZLUKSX', commonName: "King's Cross", lat: 51.5308, lon: -0.1238 },
+                  routeOptions: [{ name: 'Victoria', lineIdentifier: { id: 'victoria', name: 'Victoria' } }],
+                  path: {
+                    lineString: '[[51.4965,-0.1447],[51.5152,-0.1419],[51.5308,-0.1238]]',
+                    stopPoints: [{ id: '940GZZLUOXC', name: 'Oxford Circus Underground Station' }],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('/Line/victoria/Status')) {
+        return jsonResponse([{ id: 'victoria', name: 'Victoria', lineStatuses: [{ statusSeverity: 10, statusSeverityDescription: 'Good Service' }] }]);
+      }
+      if (url.includes('/StopPoint/') && url.includes('/Disruption')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('940GZZLUOXC')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      if (url.includes('/StopPoint/')) {
+        return jsonResponse([
+          { naptanId: '940GZZLUVIC', commonName: 'Victoria', lat: 51.4965, lon: -0.1447, modes: ['tube'] },
+          { naptanId: '940GZZLUKSX', commonName: "King's Cross", lat: 51.5308, lon: -0.1238, modes: ['tube'] },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const planned = await planJourneys({
+      origin: { id: '940GZZLUVIC', name: 'Victoria', type: 'station', coordinates: { lat: 51.4965, lon: -0.1447 } },
+      destination: { id: '940GZZLUKSX', name: "King's Cross", type: 'station', coordinates: { lat: 51.5308, lon: -0.1238 } },
+      preferences: DEFAULT_PREFERENCES,
+    });
+
+    const tubeLeg = planned.recommended?.legs.find((l) => l.mode === 'tube');
+    expect(tubeLeg).toBeDefined();
+    expect(tubeLeg!.intermediateStops).toHaveLength(1);
+    expect(tubeLeg!.intermediateStops[0].coordinates).toBeUndefined();
+  });
 });

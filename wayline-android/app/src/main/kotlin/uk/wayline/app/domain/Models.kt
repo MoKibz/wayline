@@ -271,6 +271,11 @@ enum class TripPhase {
   ARRIVED
 }
 
+enum class PositionSource {
+  GPS,
+  ESTIMATED_UNDERGROUND
+}
+
 data class RerouteNotice(
   val isFailure: Boolean = false,
   val headline: String,
@@ -303,7 +308,12 @@ data class ActiveTripState(
   val offRouteStrikes: Int = 0,
   val gpsAccuracyMetres: Int? = null,
   val gpsLowAccuracy: Boolean = false,
-  val alertedApproachingLegIndex: Int? = null
+  val alertedApproachingLegIndex: Int? = null,
+  val legBoardedAtMs: Long? = null,
+  val lastGpsAtMs: Long? = null,
+  val confirmedStopIndex: Int? = null,
+  val confirmedStopAtMs: Long? = null,
+  val positionSource: PositionSource = PositionSource.GPS
 ) {
   val currentLeg: JourneyLegModel?
     get() = journey.legs.getOrNull(legIndex)

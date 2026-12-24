@@ -132,8 +132,10 @@ import java.util.Locale
 import uk.wayline.app.domain.ActiveTripState
 import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.JourneyModel
+import uk.wayline.app.domain.Navigation3DEngine
 import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
+import uk.wayline.app.domain.PositionSource
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedSlot
 import uk.wayline.app.domain.StopBoardModel
@@ -516,6 +518,7 @@ internal fun ActiveTurnHud(
   onSetExpanded: (Boolean) -> Unit,
   onToggleExpanded: () -> Unit,
   onAdvance: () -> Unit,
+  onSyncStop: (Int) -> Unit,
   onReroute: () -> Unit,
   onOpenAlternatives: () -> Unit,
   onDismissNotice: () -> Unit,
@@ -774,6 +777,53 @@ internal fun ActiveTurnHud(
         )
       }
 
+      // Honest Underground Tube Estimate + 1-Tap Station Sync Strip
+      if (
+        trip.phase == TripPhase.ON_BOARD &&
+        Navigation3DEngine.isRailMode(leg.mode) &&
+        trip.positionSource == PositionSource.ESTIMATED_UNDERGROUND
+      ) {
+        val pose = Navigation3DEngine.resolveActiveVehiclePose(leg, trip, System.currentTimeMillis())
+        val nextName = pose?.nextStopName ?: leg.toName
+        val nextIdx = pose?.nextStopIndex
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.gpsSurface)
+            .border(1.dp, LiveGpsBlue.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Text(
+            text = "Tunnel est. · Next: $nextName",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
+          if (nextIdx != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(LiveGpsBlue)
+                .clickable { onSyncStop(nextIdx) }
+                .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+              Text(
+                text = "At $nextName",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = androidx.compose.ui.graphics.Color.White,
+                maxLines = 1
+              )
+            }
+          }
+        }
+      }
+
       // Urban-canyon weak GPS banner when accuracy > 45m
       if (trip.gpsLowAccuracy && trip.gpsAccuracyMetres != null) {
         Row(
@@ -887,7 +937,13 @@ internal fun ActiveTurnHud(
           VerticalTubeSpine(
             legs = trip.journey.legs,
             activeLegIndex = trip.legIndex,
-            activeWalkStepIndex = trip.activeWalkStepIndex
+            activeWalkStepIndex = trip.activeWalkStepIndex,
+            confirmedStopIndex = trip.confirmedStopIndex,
+            onSyncStop = if (trip.phase == TripPhase.ON_BOARD && Navigation3DEngine.isRailMode(leg.mode)) {
+              onSyncStop
+            } else {
+              null
+            }
           )
         }
       }

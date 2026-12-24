@@ -358,6 +358,10 @@ export interface JourneyProgress {
   legProgressFraction?: number;
   offRouteStrikes?: number;
   gpsLowAccuracy?: boolean;
+  legBoardedAt?: number;
+  confirmedStopIndex?: number;
+  confirmedStopAt?: number;
+  positionSource?: 'gps' | 'estimated_underground';
   startedAt: string;
   completedAt?: string;
   confirmations: Array<{

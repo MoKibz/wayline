@@ -44,6 +44,7 @@ import org.maplibre.android.style.expressions.Expression.stop
 import org.maplibre.android.style.expressions.Expression.zoom
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillExtrusionLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
@@ -51,10 +52,12 @@ import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillColor
 import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionBase
 import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionColor
 import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionHeight
 import org.maplibre.android.style.layers.PropertyFactory.fillExtrusionOpacity
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
@@ -79,13 +82,21 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 import uk.wayline.app.domain.ActiveTripState
+import uk.wayline.app.domain.ActiveVehiclePose
+import uk.wayline.app.domain.ExtrusionSceneSpec
 import uk.wayline.app.domain.GeoPoint
 import uk.wayline.app.domain.JourneyModel
+import uk.wayline.app.domain.Navigation3DEngine
 import uk.wayline.app.domain.NearbyStopModel
+import uk.wayline.app.domain.PositionSource
 import uk.wayline.app.domain.StopHealth
 import uk.wayline.app.domain.TransitEngine
 import uk.wayline.app.domain.TransportMode
+import uk.wayline.app.domain.TripPhase
+import kotlin.math.abs
+import kotlin.math.pow
 
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
@@ -136,8 +147,10 @@ fun LondonMapCanvas(
   val currentReducedMotion by rememberUpdatedState(reducedMotion)
   val currentOnGesture by rememberUpdatedState(onUserGesture)
   val currentOnSelectStop by rememberUpdatedState(onSelectStop)
+  val currentHeading by rememberUpdatedState(liveHeadingDeg)
   // Bounded slot-keyed cache (max ~7 textures) preventing GPU bitmap leaks across long journeys
   val slotSignatureCache = remember { mutableMapOf<String, String>() }
+  val chaseState = remember { ChaseRuntimeState() }
 
   DisposableEffect(lifecycleOwner, mapView) {
     val observer = LifecycleEventObserver { _, event ->
@@ -164,6 +177,7 @@ fun LondonMapCanvas(
     styleReady = false
     appliedDark = isDark
     slotSignatureCache.clear()
+    chaseState.appliedXRay = null
     val url = if (isDark) STYLE_DARK else STYLE_LIGHT
 
     map.uiSettings.apply {
@@ -183,11 +197,12 @@ fun LondonMapCanvas(
     }
   }
 
-  // 2. Smoothly toggle 3D architectural buildings vs 2D flat mode with zoom-adaptive pitch
+  // 2. Smoothly toggle 3D architectural buildings vs 2D flat mode (yields to Effect 4c during active 3D chase!)
   LaunchedEffect(mapInstance, styleReady, is3D) {
     val map = mapInstance ?: return@LaunchedEffect
     val style = map.style ?: return@LaunchedEffect
     if (!styleReady) return@LaunchedEffect
+    if (activeTrip != null && is3D) return@LaunchedEffect
 
     apply3DExtrusionProperties(style, is3D)
 
@@ -196,6 +211,7 @@ fun LondonMapCanvas(
     val nextPos = CameraPosition.Builder(current)
       .zoom(targetZoom)
       .tilt(computeAdaptiveTilt(targetZoom, is3D))
+      .bearing(if (is3D) current.bearing else 0.0)
       .build()
     applyCamera(map, nextPos, if (reducedMotion) 0 else 360)
   }
@@ -222,7 +238,8 @@ fun LondonMapCanvas(
     mutedPreviousPath,
     nearbyStops,
     liveGps,
-    isDark
+    isDark,
+    is3D
   ) {
     val map = mapInstance ?: return@LaunchedEffect
     val style = map.style ?: return@LaunchedEffect
@@ -237,17 +254,156 @@ fun LondonMapCanvas(
       liveGps = liveGps,
       liveHeadingDeg = liveHeadingDeg,
       isDark = isDark,
+      is3D = is3D,
       densityScale = densityScale,
       slotCache = slotSignatureCache
     )
   }
 
   // 4a. Lightweight compass heading cone updates (only refreshes 1 GeoJSON feature, zero route rebuild)
-  LaunchedEffect(mapInstance, styleReady, liveGps, liveHeadingDeg) {
+  LaunchedEffect(mapInstance, styleReady, liveGps, liveHeadingDeg, activeTrip?.phase, activeTrip?.legIndex, is3D) {
     val map = mapInstance ?: return@LaunchedEffect
     val style = map.style ?: return@LaunchedEffect
     if (!styleReady) return@LaunchedEffect
-    updateCompassConeSource(style, liveGps, liveHeadingDeg)
+    val hideFlatYou = is3D &&
+      activeTrip != null &&
+      activeTrip.phase == TripPhase.ON_BOARD &&
+      activeTrip.currentLeg?.mode != TransportMode.WALK
+    updateCompassConeSource(style, if (hideFlatYou) null else liveGps, liveHeadingDeg)
+  }
+
+  // 4c. Mode-Aware 3D Vehicles, Dynamic X-Ray Glass Layer Ordering & Rear-Top Chase Camera
+  LaunchedEffect(
+    mapInstance,
+    styleReady,
+    activeTrip,
+    liveGps,
+    followUser,
+    is3D,
+    isDark,
+    reducedMotion,
+    recenterTrigger,
+    topPaddingPx,
+    bottomPaddingPx
+  ) {
+    val map = mapInstance ?: return@LaunchedEffect
+    val style = map.style ?: return@LaunchedEffect
+    if (!styleReady) return@LaunchedEffect
+
+    val trip = activeTrip
+    val leg = trip?.currentLeg
+    if (trip == null || leg == null || !is3D || leg.path.size < 2) {
+      clear3DVehicleSources(style)
+      applyXRayVisualMode(style, isXRay = false, is3D = is3D, isDark = isDark, state = chaseState)
+      chaseState.resetMotion()
+      return@LaunchedEffect
+    }
+
+    fun renderPose(pose: ActiveVehiclePose, allowCamera: Boolean) {
+      val xRay = Navigation3DEngine.shouldUseXRayMode(is3D, trip.phase, leg.mode, pose.source)
+      applyXRayVisualMode(style, isXRay = xRay, is3D = is3D, isDark = isDark, state = chaseState)
+
+      val scene = Navigation3DEngine.buildExtrusionScene(leg, pose, trip.phase, is3D = true)
+      upload3DExtrusionScene(style, scene)
+
+      if (allowCamera && followUser) {
+        val cam = Navigation3DEngine.computeChaseCamera(
+          pose = pose,
+          mode = leg.mode,
+          phase = trip.phase,
+          is3D = true,
+          compassHeadingDeg = currentHeading?.toDouble(),
+          previousBearingDeg = chaseState.chaseBearingDeg,
+          isStationary = false
+        )
+        chaseState.chaseBearingDeg = cam.bearing
+
+        val modeKey = "${trip.journey.id}:${trip.legIndex}:${trip.phase}:$recenterTrigger"
+        val prevCenter = chaseState.lastCamCenter
+        val distShift = prevCenter?.let { TransitEngine.haversineMetres(it, cam.center) } ?: 999
+        val bearingShift = chaseState.lastCamBearing?.let {
+          abs(Navigation3DEngine.shortestAngleDeltaDeg(it, cam.bearing))
+        } ?: 999.0
+
+        if (chaseState.lastCamKey != modeKey || distShift > 4 || bearingShift > 4.0) {
+          chaseState.lastCamKey = modeKey
+          chaseState.lastCamCenter = cam.center
+          chaseState.lastCamBearing = cam.bearing
+
+          val shiftedTarget = Navigation3DEngine.shiftTargetForViewportPads(
+            center = cam.center,
+            zoom = cam.zoom,
+            bearingDeg = cam.bearing,
+            topPadPx = topPaddingPx,
+            bottomPadPx = bottomPaddingPx,
+            mapHeightPx = map.height.toInt()
+          )
+          applyCamera(
+            map,
+            CameraPosition.Builder()
+              .target(LatLng(shiftedTarget.lat, shiftedTarget.lon))
+              .zoom(cam.zoom)
+              .tilt(cam.tilt)
+              .bearing(cam.bearing)
+              .build(),
+            if (reducedMotion) 0 else 600
+          )
+        }
+      }
+    }
+
+    val initialPose = Navigation3DEngine.resolveActiveVehiclePose(leg, trip, System.currentTimeMillis())
+    if (initialPose == null) {
+      clear3DVehicleSources(style)
+      return@LaunchedEffect
+    }
+
+    if (initialPose.source == PositionSource.ESTIMATED_UNDERGROUND && !reducedMotion) {
+      // Smooth 4 Hz underground curving-train glide while app is RESUMED (0% CPU in background!)
+      renderPose(initialPose, allowCamera = true)
+      chaseState.prevPose = initialPose
+      while (true) {
+        delay(250L)
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
+        val fresh = Navigation3DEngine.resolveActiveVehiclePose(leg, trip, System.currentTimeMillis())
+        if (fresh != null) {
+          chaseState.prevPose = fresh
+          renderPose(fresh, allowCamera = true)
+        }
+      }
+    } else {
+      val prev = chaseState.prevPose
+      val jumpDist = prev?.let { TransitEngine.haversineMetres(it.point, initialPose.point) } ?: 0
+      if (!reducedMotion && prev != null && jumpDist in 2..600) {
+        // Event-driven 650ms surface glide between GPS fixes, then exits cleanly (0% idle CPU!)
+        val steps = 20
+        val startFrac = prev.fraction
+        val endFrac = initialPose.fraction
+        for (i in 1..steps) {
+          val u = i.toFloat() / steps.toFloat()
+          val eased = (1.0 - (1.0 - u.toDouble()).pow(3.0)).toFloat()
+          val interpFrac = startFrac + (endFrac - startFrac) * eased
+          val sampled = Navigation3DEngine.samplePolylineByFraction(leg.path, interpFrac)
+          val framePose = if (sampled != null) {
+            initialPose.copy(
+              point = sampled.point,
+              bearingDeg = sampled.bearingDeg,
+              fraction = sampled.fraction,
+              distanceFromStartM = sampled.distanceFromStartM,
+              totalLengthM = sampled.totalLengthM
+            )
+          } else {
+            initialPose
+          }
+          renderPose(framePose, allowCamera = (i == 1))
+          if (i < steps) delay(32L)
+        }
+        chaseState.prevPose = initialPose
+      } else {
+        renderPose(initialPose, allowCamera = true)
+        chaseState.prevPose = initialPose
+      }
+    }
   }
 
   // 4b. Skippable Route Preview Glider Animation (suppressed in active navigation or reduced motion)
@@ -299,6 +455,7 @@ fun LondonMapCanvas(
   ) {
     val map = mapInstance ?: return@LaunchedEffect
     if (!styleReady) return@LaunchedEffect
+    if (activeTrip != null && is3D && followUser) return@LaunchedEffect
 
     val targetPoints = when {
       activeTrip != null -> {
@@ -344,6 +501,7 @@ fun LondonMapCanvas(
     if (!followUser) return@LaunchedEffect
 
     if (activeTrip != null) {
+      if (is3D) return@LaunchedEffect // Handled cleanly by Effect 4c rear-top 3D chase camera!
       val lookAhead = activeTrip.remainingLegPath.take(6).ifEmpty { listOf(pt) }
       frameViewportCleanly(
         map = map,
@@ -607,6 +765,9 @@ private fun setupWaylineLayers(
     "wayline-walk-src",
     "wayline-active-walk-src",
     "wayline-transit-src",
+    "wayline-3d-shadows-src",
+    "wayline-3d-stations-src",
+    "wayline-3d-vehicles-src",
     "wayline-stops-src",
     "wayline-glider-src",
     "wayline-gps-cone-src",
@@ -686,6 +847,17 @@ private fun setupWaylineLayers(
     )
   )
 
+  // Subsurface dark-navy tunnel casing revealed during X-Ray 3D Tube mode
+  style.addLayer(
+    LineLayer("wayline-tunnel-casing-layer", "wayline-transit-src").withProperties(
+      lineColor("#0A1628"),
+      lineWidth(24.0f),
+      lineOpacity(0f),
+      lineCap(Property.LINE_CAP_ROUND),
+      lineJoin(Property.LINE_JOIN_ROUND)
+    )
+  )
+
   // Luminous Outer Glow Halo under TfL transit lines (inspired by Reference Image 2 glowing route!)
   style.addLayer(
     LineLayer("wayline-transit-glow", "wayline-transit-src").withProperties(
@@ -717,6 +889,30 @@ private fun setupWaylineLayers(
       lineOpacity(1.0f),
       lineCap(Property.LINE_CAP_ROUND),
       lineJoin(Property.LINE_JOIN_ROUND)
+    )
+  )
+
+  // Mode-Aware 3D Navigation layers: vehicle ground shadow + 3D station pillars + 3D extruded bus/train/beacon
+  style.addLayer(
+    FillLayer("wayline-3d-shadow-layer", "wayline-3d-shadows-src").withProperties(
+      fillColor("#000000"),
+      fillOpacity(0.30f)
+    )
+  )
+  style.addLayer(
+    FillExtrusionLayer("wayline-3d-stations-layer", "wayline-3d-stations-src").withProperties(
+      fillExtrusionColor(get("color")),
+      fillExtrusionBase(get("base")),
+      fillExtrusionHeight(get("height")),
+      fillExtrusionOpacity(0.94f)
+    )
+  )
+  style.addLayer(
+    FillExtrusionLayer("wayline-3d-vehicles-layer", "wayline-3d-vehicles-src").withProperties(
+      fillExtrusionColor(get("color")),
+      fillExtrusionBase(get("base")),
+      fillExtrusionHeight(get("height")),
+      fillExtrusionOpacity(0.98f)
     )
   )
 
@@ -817,6 +1013,7 @@ private fun updateRouteAndCallouts(
   liveGps: GeoPoint?,
   liveHeadingDeg: Float?,
   isDark: Boolean,
+  is3D: Boolean,
   densityScale: Float,
   slotCache: MutableMap<String, String>
 ) {
@@ -1005,8 +1202,12 @@ private fun updateRouteAndCallouts(
     }
   }
 
-  // Live user GPS dot + "You" floating badge
-  val gpsFeatures = if (liveGps != null) {
+  // Live user GPS dot + "You" floating badge (hidden while riding inside a 3D Bus or 3D Tube train)
+  val hideFlatYou = is3D &&
+    activeTrip != null &&
+    activeTrip.phase == TripPhase.ON_BOARD &&
+    activeTrip.currentLeg?.mode != TransportMode.WALK
+  val gpsFeatures = if (liveGps != null && !hideFlatYou) {
     arrayOf(Feature.fromGeometry(Point.fromLngLat(liveGps.lon, liveGps.lat)))
   } else emptyArray()
 
@@ -1034,9 +1235,116 @@ private fun updateRouteAndCallouts(
     ?.setGeoJson(FeatureCollection.fromFeatures(stopFeatures))
   style.getSourceAs<GeoJsonSource>("wayline-gps-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(gpsFeatures))
-  updateCompassConeSource(style, liveGps, liveHeadingDeg)
+  updateCompassConeSource(style, if (hideFlatYou) null else liveGps, liveHeadingDeg)
   style.getSourceAs<GeoJsonSource>("wayline-callouts-src")
     ?.setGeoJson(FeatureCollection.fromFeatures(calloutFeatures))
+}
+
+private class ChaseRuntimeState {
+  var prevPose: ActiveVehiclePose? = null
+  var chaseBearingDeg: Double? = null
+  var lastCamCenter: GeoPoint? = null
+  var lastCamBearing: Double? = null
+  var lastCamKey: String? = null
+  var appliedXRay: Boolean? = null
+
+  fun resetMotion() {
+    prevPose = null
+    chaseBearingDeg = null
+    lastCamCenter = null
+    lastCamBearing = null
+    lastCamKey = null
+  }
+}
+
+private fun clear3DVehicleSources(style: Style) {
+  val empty = FeatureCollection.fromFeatures(emptyArray())
+  style.getSourceAs<GeoJsonSource>("wayline-3d-vehicles-src")?.setGeoJson(empty)
+  style.getSourceAs<GeoJsonSource>("wayline-3d-shadows-src")?.setGeoJson(empty)
+  style.getSourceAs<GeoJsonSource>("wayline-3d-stations-src")?.setGeoJson(empty)
+}
+
+private fun upload3DExtrusionScene(style: Style, scene: ExtrusionSceneSpec) {
+  val vehicleFeatures = scene.vehicles.map { box ->
+    Feature.fromGeometry(
+      Polygon.fromLngLats(listOf(box.ring.map { Point.fromLngLat(it.lon, it.lat) }))
+    ).apply {
+      addNumberProperty("base", box.baseM)
+      addNumberProperty("height", box.heightM)
+      addStringProperty("color", box.colorHex)
+    }
+  }
+  val shadowFeatures = scene.shadows.map { s ->
+    Feature.fromGeometry(
+      Polygon.fromLngLats(listOf(s.ring.map { Point.fromLngLat(it.lon, it.lat) }))
+    )
+  }
+  val stationFeatures = scene.stations.map { st ->
+    Feature.fromGeometry(
+      Polygon.fromLngLats(listOf(st.ring.map { Point.fromLngLat(it.lon, it.lat) }))
+    ).apply {
+      addNumberProperty("base", st.baseM)
+      addNumberProperty("height", st.heightM)
+      addStringProperty("color", st.colorHex)
+    }
+  }
+  style.getSourceAs<GeoJsonSource>("wayline-3d-vehicles-src")
+    ?.setGeoJson(FeatureCollection.fromFeatures(vehicleFeatures))
+  style.getSourceAs<GeoJsonSource>("wayline-3d-shadows-src")
+    ?.setGeoJson(FeatureCollection.fromFeatures(shadowFeatures))
+  style.getSourceAs<GeoJsonSource>("wayline-3d-stations-src")
+    ?.setGeoJson(FeatureCollection.fromFeatures(stationFeatures))
+}
+
+private fun applyXRayVisualMode(
+  style: Style,
+  isXRay: Boolean,
+  is3D: Boolean,
+  isDark: Boolean,
+  state: ChaseRuntimeState
+) {
+  if (state.appliedXRay == isXRay) return
+  state.appliedXRay = isXRay
+
+  if (style.getSource("openmaptiles") != null) {
+    style.removeLayer("wayline-3d-buildings")
+    val buildings = FillExtrusionLayer("wayline-3d-buildings", "openmaptiles").apply {
+      sourceLayer = "building"
+      minZoom = 13.3f
+      setProperties(
+        fillExtrusionColor(
+          if (isXRay) {
+            if (isDark) AndroidColor.parseColor("#24324A") else AndroidColor.parseColor("#CBD5E1")
+          } else {
+            if (isDark) AndroidColor.rgb(30, 35, 45) else AndroidColor.rgb(218, 223, 231)
+          }
+        ),
+        fillExtrusionHeight(coalesce(get("render_height"), literal(15f))),
+        fillExtrusionBase(coalesce(get("render_min_height"), literal(0f))),
+        fillExtrusionOpacity(
+          when {
+            !is3D -> literal(0f)
+            isXRay -> literal(0.24f)
+            else -> interpolate(linear(), zoom(), stop(13.3f, 0f), stop(14.1f, 0.85f))
+          }
+        )
+      )
+    }
+    val anchorLayer = if (isXRay) "wayline-stops-layer" else "wayline-muted-layer"
+    if (style.getLayer(anchorLayer) != null) {
+      style.addLayerBelow(buildings, anchorLayer)
+    } else {
+      style.addLayer(buildings)
+    }
+  }
+
+  (style.getLayer("wayline-tunnel-casing-layer") as? LineLayer)?.setProperties(
+    lineOpacity(if (isXRay) 0.78f else 0f)
+  )
+  (style.getLayer("wayline-transit-glow") as? LineLayer)?.setProperties(
+    lineWidth(if (isXRay) 22.0f else 16.0f),
+    lineOpacity(if (isXRay) 0.48f else 0.35f)
+  )
 }
 
 private fun updateCompassConeSource(style: Style, liveGps: GeoPoint?, headingDeg: Float?) {

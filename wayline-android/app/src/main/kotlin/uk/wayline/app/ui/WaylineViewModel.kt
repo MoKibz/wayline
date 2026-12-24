@@ -34,8 +34,10 @@ import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.GeoPoint
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.LineStatusItem
+import uk.wayline.app.domain.Navigation3DEngine
 import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
+import uk.wayline.app.domain.PositionSource
 import uk.wayline.app.domain.RecentTripModel
 import uk.wayline.app.domain.RerouteNotice
 import uk.wayline.app.domain.RouteFilter
@@ -185,6 +187,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
   private var searchJob: Job? = null
   private var planJob: Job? = null
   private var monitorJob: Job? = null
+  private var undergroundTickerJob: Job? = null
   private var networkLoopJob: Job? = null
   private var gpsLoopJob: Job? = null
   private var stopBoardLoopJob: Job? = null
@@ -264,6 +267,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     WaylineTripService.stop(getApplication())
     networkLoopJob?.cancel()
     monitorJob?.cancel()
+    undergroundTickerJob?.cancel()
     stopBoardLoopJob?.cancel()
     runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
     super.onCleared()
@@ -302,9 +306,13 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       if (hasActiveTrip && monitorJob?.isActive != true) {
         startActiveTripMonitor()
       }
+      if (hasActiveTrip) {
+        ensureUndergroundTicker()
+      }
     } else {
       stopCompassUpdates()
       networkLoopJob?.cancel()
+      undergroundTickerJob?.cancel()
       if (!hasActiveTrip) {
         stopLocationUpdates()
         monitorJob?.cancel()
@@ -529,9 +537,35 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
     val trip = cur.activeTrip
     if (cur.surface == DockSurface.ACTIVE_TRIP && trip != null) {
+      val nowGpsMs = System.currentTimeMillis()
       val decision = TransitEngine.evaluateLiveGpsUpdate(trip, pt, accuracyMetres, speedMps)
+      val candidateWithGps = decision.updatedTrip.copy(lastGpsAtMs = nowGpsMs)
+      val curLeg = candidateWithGps.currentLeg
+      val enrichedTrip = if (
+        curLeg != null &&
+        candidateWithGps.phase == TripPhase.ON_BOARD &&
+        Navigation3DEngine.isRailMode(curLeg.mode)
+      ) {
+        val pose = Navigation3DEngine.resolveActiveVehiclePose(curLeg, candidateWithGps, nowGpsMs)
+        if (pose?.source == PositionSource.ESTIMATED_UNDERGROUND) {
+          Navigation3DEngine.applyUndergroundTick(
+            trip.copy(liveGps = pt, gpsAccuracyMetres = candidateWithGps.gpsAccuracyMetres, gpsLowAccuracy = candidateWithGps.gpsLowAccuracy, lastGpsAtMs = nowGpsMs),
+            nowGpsMs
+          )
+        } else {
+          candidateWithGps.copy(positionSource = PositionSource.GPS)
+        }
+      } else {
+        candidateWithGps.copy(
+          positionSource = if (accuracyMetres == null || accuracyMetres <= 45f) {
+            PositionSource.GPS
+          } else {
+            candidateWithGps.positionSource
+          }
+        )
+      }
       if (decision.autoFinished) {
-        _state.update { it.copy(activeTrip = decision.updatedTrip) }
+        _state.update { it.copy(activeTrip = enrichedTrip) }
         WaylineTripService.sendAlert(
           getApplication(),
           title = "Arrived at ${trip.journey.destination.name}",
@@ -541,20 +575,21 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         return
       }
 
-      _state.update { it.copy(activeTrip = decision.updatedTrip) }
-      syncTripNotification(decision.updatedTrip)
+      _state.update { it.copy(activeTrip = enrichedTrip) }
+      syncTripNotification(enrichedTrip)
 
       if (decision.approachingAlightAlert) {
-        val alightName = decision.updatedTrip.currentLeg?.toName ?: trip.journey.destination.name
+        val alightName = enrichedTrip.currentLeg?.toName ?: trip.journey.destination.name
         WaylineTripService.sendAlert(
           getApplication(),
           title = "Get off at next stop: $alightName",
-          detail = "Prepare to alight from ${decision.updatedTrip.currentLeg?.lineLabel ?: "your service"}."
+          detail = "Prepare to alight from ${enrichedTrip.currentLeg?.lineLabel ?: "your service"}."
         )
       }
 
-      if (decision.phaseOrLegChanged && cur.isOnline) {
-        fetchArrivalsForCurrentStopIfNeeded()
+      if (decision.phaseOrLegChanged) {
+        ensureUndergroundTicker()
+        if (cur.isOnline) fetchArrivalsForCurrentStopIfNeeded()
       }
 
       val now = System.currentTimeMillis()
@@ -590,7 +625,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       }
       TripPhase.ON_BOARD -> {
         val stops = trip.liveRemainingStops ?: (leg.intermediateStops.size + 1)
-        "$stops ${if (stops == 1) "stop" else "stops"} remaining on ${leg.lineLabel}"
+        val estTag = if (trip.positionSource == PositionSource.ESTIMATED_UNDERGROUND) "Tunnel est. · " else ""
+        "$estTag$stops ${if (stops == 1) "stop" else "stops"} remaining on ${leg.lineLabel}"
       }
       TripPhase.ARRIVED -> "Journey complete"
     }
@@ -1285,6 +1321,52 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun syncUndergroundStop(stopIndex: Int) {
+    val trip = _state.value.activeTrip ?: return
+    val updated = Navigation3DEngine.applyManualStopSync(trip, stopIndex, System.currentTimeMillis())
+    if (updated === trip) return
+    _state.update { it.copy(activeTrip = updated) }
+    syncTripNotification(updated)
+  }
+
+  private fun ensureUndergroundTicker() {
+    val active = _state.value.activeTrip
+    val leg = active?.currentLeg
+    val shouldRun = isInForeground &&
+      _state.value.surface == DockSurface.ACTIVE_TRIP &&
+      active != null &&
+      active.phase == TripPhase.ON_BOARD &&
+      leg != null &&
+      Navigation3DEngine.isRailMode(leg.mode)
+    if (!shouldRun) {
+      undergroundTickerJob?.cancel()
+      return
+    }
+    if (undergroundTickerJob?.isActive == true) return
+    undergroundTickerJob = viewModelScope.launch {
+      var lastNotifMs = 0L
+      var lastStops: Int? = null
+      while (isActive && isInForeground) {
+        val cur = _state.value.activeTrip ?: break
+        val curLeg = cur.currentLeg ?: break
+        if (_state.value.surface != DockSurface.ACTIVE_TRIP || cur.phase != TripPhase.ON_BOARD || !Navigation3DEngine.isRailMode(curLeg.mode)) {
+          break
+        }
+        val now = System.currentTimeMillis()
+        val ticked = Navigation3DEngine.applyUndergroundTick(cur, now)
+        if (ticked != cur) {
+          _state.update { it.copy(activeTrip = ticked) }
+          if (now - lastNotifMs >= 10_000L || ticked.liveRemainingStops != lastStops) {
+            lastNotifMs = now
+            lastStops = ticked.liveRemainingStops
+            syncTripNotification(ticked)
+          }
+        }
+        delay(1_000L)
+      }
+    }
+  }
+
   fun advanceTripStep() {
     val trip = _state.value.activeTrip ?: return
     val nextLeg = trip.nextLeg
@@ -1305,22 +1387,32 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
             liveArrivals = emptyList(),
             rerouteBanner = null,
             rerouteNotice = null,
-            offRouteStrikes = 0
+            offRouteStrikes = 0,
+            legBoardedAtMs = null,
+            confirmedStopIndex = null,
+            confirmedStopAtMs = null,
+            positionSource = PositionSource.GPS
           )
           _state.update { it.copy(activeTrip = updated) }
           syncTripNotification(updated)
           startActiveTripMonitor()
+          ensureUndergroundTicker()
         }
       }
       TripPhase.AT_STOP -> {
+        val now = System.currentTimeMillis()
         val boarded = trip.copy(
           phase = TripPhase.ON_BOARD,
+          legBoardedAtMs = now,
+          confirmedStopIndex = null,
+          confirmedStopAtMs = null,
           rerouteBanner = null,
           rerouteNotice = null,
           offRouteStrikes = 0
         )
         _state.update { it.copy(activeTrip = boarded) }
         syncTripNotification(boarded)
+        ensureUndergroundTicker()
       }
       TripPhase.ON_BOARD -> {
         if (nextLeg == null) {
@@ -1338,11 +1430,16 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
             liveArrivals = emptyList(),
             rerouteBanner = null,
             rerouteNotice = null,
-            offRouteStrikes = 0
+            offRouteStrikes = 0,
+            legBoardedAtMs = null,
+            confirmedStopIndex = null,
+            confirmedStopAtMs = null,
+            positionSource = PositionSource.GPS
           )
           _state.update { it.copy(activeTrip = updated) }
           syncTripNotification(updated)
           startActiveTripMonitor()
+          ensureUndergroundTicker()
         }
       }
       TripPhase.ARRIVED -> finishTrip()
@@ -1554,6 +1651,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
   fun finishTrip() {
     monitorJob?.cancel()
+    undergroundTickerJob?.cancel()
     WaylineTripService.stop(getApplication())
     val trip = _state.value.activeTrip ?: return
     val mins = ((System.currentTimeMillis() - trip.startedAtMs) / 60_000L).toInt().coerceAtLeast(1)

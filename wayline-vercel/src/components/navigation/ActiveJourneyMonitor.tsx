@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { MONITORING_CONFIG } from '@/domain/constants';
+import { isRailMode } from '@/domain/navigation-3d';
 import {
   buildNextActionInstruction,
   detectRouteDeviation,
@@ -42,6 +43,7 @@ export function ActiveJourneyMonitor() {
   const setLocationPermission = useWaylineStore((s) => s.setLocationPermission);
   const applyRerouteResult = useWaylineStore((s) => s.applyRerouteResult);
   const clearOffRouteFlag = useWaylineStore((s) => s.clearOffRouteFlag);
+  const tickUndergroundProgress = useWaylineStore((s) => s.tickUndergroundProgress);
 
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const failureCountRef = useRef(0);
@@ -195,6 +197,34 @@ export function ActiveJourneyMonitor() {
       window.removeEventListener('deviceorientation', onOrientation, true);
     };
   }, [settings.locationEnabled, setLiveHeading]);
+
+  // Foreground-only 1 Hz underground rail progress ticker (paused when tab is hidden)
+  useEffect(() => {
+    if (!activeSession?.isActive || activeSession.progress.phase !== 'in_transit') return;
+    const leg = activeSession.journey.legs[activeSession.progress.currentLegIndex];
+    if (!leg || !isRailMode(leg.mode)) return;
+
+    const runTick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      tickUndergroundProgress(Date.now());
+    };
+    runTick();
+    const timer = window.setInterval(runTick, 1_000);
+    const onVisibility = () => {
+      if (!document.hidden) runTick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    activeSession?.isActive,
+    activeSession?.journey.id,
+    activeSession?.progress.currentLegIndex,
+    activeSession?.progress.phase,
+    tickUndergroundProgress,
+  ]);
 
   // Immediate off-route replan when 2 consecutive 6-second GPS readings confirm deviation
   useEffect(() => {

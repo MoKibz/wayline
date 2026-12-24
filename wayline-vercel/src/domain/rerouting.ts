@@ -151,6 +151,13 @@ export function applyManualConfirmation(
       currentLegIndex: idx + 1,
       phase: isTransitLeg(nextLeg) ? 'wait_to_board' : 'walking_leg',
       completedLegIndices: [...new Set([...progress.completedLegIndices, idx])],
+      travelledLegCoords: undefined,
+      remainingLegCoords: undefined,
+      legProgressFraction: 0,
+      legBoardedAt: undefined,
+      confirmedStopIndex: undefined,
+      confirmedStopAt: undefined,
+      positionSource: undefined,
       lastConfirmedStop: nextLeg.boardingStop
         ? {
             id: normalizeStopId(nextLeg.boardingStop) || nextLeg.startLocation.id,
@@ -171,6 +178,13 @@ export function applyManualConfirmation(
         currentLegIndex: idx + 1,
         phase: 'wait_to_board',
         completedLegIndices: [...new Set([...progress.completedLegIndices, idx])],
+        travelledLegCoords: undefined,
+        remainingLegCoords: nextLeg.geometry.coordinates,
+        legProgressFraction: 0,
+        legBoardedAt: undefined,
+        confirmedStopIndex: undefined,
+        confirmedStopAt: undefined,
+        positionSource: undefined,
         lastConfirmedStop: nextLeg.boardingStop
           ? {
               id: normalizeStopId(nextLeg.boardingStop) || nextLeg.startLocation.id,
@@ -198,9 +212,16 @@ export function applyManualConfirmation(
   }
 
   if (action === 'boarded_service') {
+    const nowMs = Date.parse(nowIso) || Date.now();
     return {
       ...progress,
       phase: 'in_transit',
+      legBoardedAt: nowMs,
+      confirmedStopIndex: undefined,
+      confirmedStopAt: undefined,
+      legProgressFraction: 0,
+      travelledLegCoords: undefined,
+      remainingLegCoords: leg.geometry.coordinates,
       lastConfirmedStop: leg.boardingStop
         ? {
             id: normalizeStopId(leg.boardingStop) || leg.startLocation.id,
@@ -240,6 +261,14 @@ export function applyManualConfirmation(
       currentLegIndex: idx + 1,
       phase: nextPhase,
       completedLegIndices: [...new Set([...progress.completedLegIndices, idx])],
+      travelledLegCoords: undefined,
+      remainingLegCoords: nextLeg.geometry.coordinates,
+      legProgressFraction: 0,
+      liveRemainingStops: isTransitLeg(nextLeg) ? nextLeg.intermediateStops.length + 1 : undefined,
+      legBoardedAt: undefined,
+      confirmedStopIndex: undefined,
+      confirmedStopAt: undefined,
+      positionSource: undefined,
       lastConfirmedStop: alightedLocation,
       confirmations: nextConfirmations,
     };

@@ -415,6 +415,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               onSetExpanded = viewModel::setActiveExpanded,
               onToggleExpanded = viewModel::toggleActiveExpanded,
               onAdvance = viewModel::advanceTripStep,
+              onSyncStop = viewModel::syncUndergroundStop,
               onReroute = viewModel::manualRerouteNow,
               onOpenAlternatives = { viewModel.openOverlay(OverlaySheet.ALTERNATIVES) },
               onDismissNotice = viewModel::dismissRerouteNotice,

@@ -401,7 +401,11 @@ object TransitEngine {
                 liveArrivals = emptyList(),
                 offRouteStrikes = 0,
                 gpsAccuracyMetres = accInt,
-                gpsLowAccuracy = false
+                gpsLowAccuracy = false,
+                legBoardedAtMs = null,
+                confirmedStopIndex = null,
+                confirmedStopAtMs = null,
+                positionSource = PositionSource.GPS
               ),
               phaseOrLegChanged = true
             )
@@ -426,7 +430,11 @@ object TransitEngine {
                   liveArrivals = emptyList(),
                   offRouteStrikes = 0,
                   gpsAccuracyMetres = accInt,
-                  gpsLowAccuracy = false
+                  gpsLowAccuracy = false,
+                  legBoardedAtMs = System.currentTimeMillis(),
+                  confirmedStopIndex = null,
+                  confirmedStopAtMs = null,
+                  positionSource = PositionSource.GPS
                 ),
                 phaseOrLegChanged = true
               )
@@ -450,7 +458,11 @@ object TransitEngine {
                 legProgressFraction = proj.progressFraction,
                 offRouteStrikes = 0,
                 gpsAccuracyMetres = accInt,
-                gpsLowAccuracy = false
+                gpsLowAccuracy = false,
+                legBoardedAtMs = System.currentTimeMillis(),
+                confirmedStopIndex = null,
+                confirmedStopAtMs = null,
+                positionSource = PositionSource.GPS
               ),
               phaseOrLegChanged = true
             )
@@ -488,7 +500,11 @@ object TransitEngine {
                 liveArrivals = emptyList(),
                 offRouteStrikes = 0,
                 gpsAccuracyMetres = accInt,
-                gpsLowAccuracy = false
+                gpsLowAccuracy = false,
+                legBoardedAtMs = null,
+                confirmedStopIndex = null,
+                confirmedStopAtMs = null,
+                positionSource = PositionSource.GPS
               ),
               phaseOrLegChanged = true
             )
@@ -512,7 +528,11 @@ object TransitEngine {
                   liveArrivals = emptyList(),
                   offRouteStrikes = 0,
                   gpsAccuracyMetres = accInt,
-                  gpsLowAccuracy = false
+                  gpsLowAccuracy = false,
+                  legBoardedAtMs = if (nextLeg.mode.isTransit) System.currentTimeMillis() else null,
+                  confirmedStopIndex = null,
+                  confirmedStopAtMs = null,
+                  positionSource = PositionSource.GPS
                 ),
                 phaseOrLegChanged = true
               )
