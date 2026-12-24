@@ -75,7 +75,10 @@ import {
   StopDepartureBoardDialog,
 } from '@/components/modals/NearbyAndStopBoardDialogs';
 import { SettingsAndSavedDialog } from '@/components/modals/SettingsAndSavedDialog';
-import { ActiveJourneyMonitor } from '@/components/navigation/ActiveJourneyMonitor';
+import {
+  ActiveJourneyMonitor,
+  requestIosCompassPermission,
+} from '@/components/navigation/ActiveJourneyMonitor';
 
 const LondonMapCanvas = dynamic(
   () => import('@/components/visualisation/LondonMapCanvas'),
@@ -507,6 +510,7 @@ function WaylineWorkspace() {
   );
 
   const requestBrowserGps = useCallback(() => {
+    requestIosCompassPermission();
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setPlanningState(false, 'Geolocation unavailable — pick a start stop');
       setEditingOrigin(true);

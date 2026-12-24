@@ -365,9 +365,17 @@ export function detectRouteDeviation(
 ): boolean {
   if (!isValidCoordinates(gps) || (gps.accuracy ?? 999) > 150) return false;
   if (progress.phase === 'in_transit') {
-    // Underground GPS jumps are unreliable; only check surface modes
+    // Underground/tunnel rail GPS jumps are unreliable; check surface modes (bus, tram, walk)
     const leg = journey.legs[progress.currentLegIndex];
-    if (leg && leg.mode === 'tube') return false;
+    if (
+      leg &&
+      (leg.mode === 'tube' ||
+        leg.mode === 'elizabeth-line' ||
+        leg.mode === 'dlr' ||
+        leg.mode === 'overground')
+    ) {
+      return false;
+    }
   }
   const remainingLegs = journey.legs.slice(progress.currentLegIndex);
   if (!remainingLegs.length) return false;

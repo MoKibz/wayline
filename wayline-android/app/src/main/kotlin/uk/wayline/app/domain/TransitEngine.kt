@@ -180,6 +180,15 @@ object TransitEngine {
     return destinationText.trim() == confirmedDestinationName.trim()
   }
 
+  fun isFreshLocationFix(fixTimeMs: Long, lastProcessedFixTimeMs: Long): Boolean =
+    fixTimeMs > lastProcessedFixTimeMs
+
+  fun isRestorableActiveTrip(
+    startedAtMs: Long,
+    nowMs: Long,
+    maxAgeMs: Long = 6L * 60L * 60L * 1000L
+  ): Boolean = startedAtMs > 0L && nowMs >= startedAtMs && (nowMs - startedAtMs) <= maxAgeMs
+
   fun shouldReloadMapStyle(
     styleReady: Boolean,
     styleLoadFailed: Boolean,

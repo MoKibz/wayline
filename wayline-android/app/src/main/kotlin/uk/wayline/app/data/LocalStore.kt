@@ -4,12 +4,14 @@ import android.content.Context
 import android.provider.Settings
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import uk.wayline.app.domain.ActiveTripState
 import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.RecentTripModel
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedPlaceModel
 import uk.wayline.app.domain.SavedSlot
 import uk.wayline.app.domain.ThemeMode
+import uk.wayline.app.domain.TransitEngine
 
 class LocalStore(private val context: Context) {
   private val prefs = context.getSharedPreferences("wayline_store_v1", Context.MODE_PRIVATE)
@@ -96,7 +98,33 @@ class LocalStore(private val context: Context) {
     return updated
   }
 
+  fun saveActiveTrip(trip: ActiveTripState?) {
+    if (trip == null) {
+      prefs.edit().remove("active_trip").apply()
+      return
+    }
+    // Strip raw live GPS coordinates before writing to disk (privacy minimization)
+    val sanitized = trip.copy(
+      liveGps = null,
+      snappedPoint = null,
+      travelledLegPath = emptyList()
+    )
+    runCatching {
+      prefs.edit().putString("active_trip", json.encodeToString(sanitized)).apply()
+    }
+  }
+
+  fun loadActiveTrip(nowMs: Long = System.currentTimeMillis()): ActiveTripState? {
+    val raw = prefs.getString("active_trip", null) ?: return null
+    val parsed = runCatching { json.decodeFromString<ActiveTripState>(raw) }.getOrNull() ?: return null
+    if (!TransitEngine.isRestorableActiveTrip(parsed.startedAtMs, nowMs)) {
+      prefs.edit().remove("active_trip").apply()
+      return null
+    }
+    return parsed
+  }
+
   fun wipeAllUserData() {
-    prefs.edit().remove("saved_places").remove("recent_trips").apply()
+    prefs.edit().remove("saved_places").remove("recent_trips").remove("active_trip").apply()
   }
 }

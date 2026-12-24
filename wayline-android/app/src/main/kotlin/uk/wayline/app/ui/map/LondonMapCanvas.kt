@@ -235,8 +235,11 @@ fun LondonMapCanvas(
     // Performance optimization for zoomed-out loading: avoid delta=4 parent-pyramid tile thrashing
     map.prefetchZoomDelta = 1
 
+    val targetDark = isDark
     map.setStyle(Style.Builder().fromUri(url)) { style ->
-      setupWaylineLayers(style, isDark, currentIs3D, densityScale, slotSignatureCache)
+      // Ignore stale style callback if the user toggled Dark/Light rapidly
+      if (appliedDark != targetDark) return@setStyle
+      setupWaylineLayers(style, targetDark, currentIs3D, densityScale, slotSignatureCache)
       styleLoadFailed = false
       styleReady = true
     }
@@ -247,7 +250,12 @@ fun LondonMapCanvas(
     val map = mapInstance ?: return@LaunchedEffect
     val style = map.style ?: return@LaunchedEffect
     if (!styleReady) return@LaunchedEffect
-    if (activeTrip != null && is3D) return@LaunchedEffect
+    // Always invalidate cached X-Ray state on 2D <-> 3D toggle so buildings restore opacity when re-entering 3D
+    chaseState.appliedXRay = null
+    if (activeTrip != null && is3D) {
+      apply3DExtrusionProperties(style, true)
+      return@LaunchedEffect
+    }
 
     apply3DExtrusionProperties(style, is3D)
 
@@ -275,11 +283,17 @@ fun LondonMapCanvas(
   }
 
   // 4. Update real WGS84 route geometry, split travelled vs remaining path, distance pills & "You" beacon
+  // Keyed on structural route/leg/phase/GPS changes (not 1 Hz underground ticker fractions) to avoid GPU source thrash
   LaunchedEffect(
     mapInstance,
     styleReady,
-    journey,
-    activeTrip,
+    journey?.id,
+    activeTrip?.journey?.id,
+    activeTrip?.legIndex,
+    activeTrip?.phase,
+    activeTrip?.liveGps,
+    activeTrip?.travelledLegPath,
+    activeTrip?.remainingLegPath,
     mutedPreviousPath,
     nearbyStops,
     liveGps,
@@ -359,7 +373,7 @@ fun LondonMapCanvas(
           is3D = true,
           compassHeadingDeg = currentHeading?.toDouble(),
           previousBearingDeg = chaseState.chaseBearingDeg,
-          isStationary = false
+          isStationary = leg.mode == TransportMode.WALK && currentHeading != null
         )
         chaseState.chaseBearingDeg = cam.bearing
 
@@ -619,8 +633,15 @@ fun LondonMapCanvas(
 
             map.addOnMapClickListener { latLng ->
               val screenPt = map.projection.toScreenLocation(latLng)
+              val hitRadiusPx = 24f * densityScale // 48dp accessible thumb tap box
+              val hitBox = RectF(
+                screenPt.x - hitRadiusPx,
+                screenPt.y - hitRadiusPx,
+                screenPt.x + hitRadiusPx,
+                screenPt.y + hitRadiusPx
+              )
               val hit = map.queryRenderedFeatures(
-                screenPt,
+                hitBox,
                 "wayline-stops-layer",
                 "wayline-nearby-stops-layer"
               ).firstOrNull()

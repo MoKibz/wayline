@@ -588,6 +588,64 @@ export async function searchPlaces(
     }
   }
 
+  // 6. Venue + Neighbourhood proximity fallback (e.g. "Dishoom Shoreditch" where OSM tags the venue as
+  //    "Dishoom" on Boundary St / Whitechapel / Hackney rather than "Shoreditch")
+  const stillMissingPrimaryVenue =
+    !looksLikePostcode &&
+    queryTokens.length >= 2 &&
+    !results.some((r) => r.location.name.toLowerCase().includes(queryTokens[0]));
+
+  if (stillMissingPrimaryVenue) {
+    const venueQuery = queryTokens.slice(0, -1).join(' ');
+    const areaQuery = queryTokens[queryTokens.length - 1];
+    if (venueQuery.length >= 3 && areaQuery.length >= 3) {
+      const [venueMatches, areaMatches] = await Promise.all([
+        searchLondonPoisPhoton(venueQuery),
+        searchLondonPoisPhoton(areaQuery),
+      ]);
+      const areaAnchor = areaMatches.find(
+        (m) => classifyLondonCoverage({ lat: m.lat, lon: m.lon }) !== 'outside'
+      );
+      const anchorCoords = areaAnchor ? { lat: areaAnchor.lat, lon: areaAnchor.lon } : null;
+
+      for (const poi of venueMatches) {
+        const coords = { lat: poi.lat, lon: poi.lon };
+        if (classifyLondonCoverage(coords) === 'outside') continue;
+        if (!poi.name.toLowerCase().includes(queryTokens[0])) continue;
+        if (isDuplicateNearbyName(poi.name, coords)) continue;
+        const id = `${poi.lat.toFixed(6)},${poi.lon.toFixed(6)}`;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+
+        const distToArea = anchorCoords ? haversineMetres(coords, anchorCoords) : null;
+        const proximityBonus =
+          distToArea === null
+            ? 0
+            : distToArea <= 1_600
+              ? 48
+              : distToArea <= 3_500
+                ? 22
+                : Math.max(-18, -Math.round(distToArea / 1000));
+
+        const catLabel = formatOsmCategoryLabel(poi.osmValue, poi.osmKey);
+        const areaBits = [poi.street, poi.district, poi.postcode, catLabel]
+          .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+          .slice(0, 3);
+
+        results.push({
+          location: {
+            id,
+            name: poi.name,
+            area: areaBits.join(' · ') || 'Greater London',
+            type: 'poi',
+            coordinates: coords,
+          },
+          rankScore: 86 + proximityBonus,
+        });
+      }
+    }
+  }
+
   const sorted = results
     .sort((a, b) => b.rankScore - a.rankScore)
     .slice(0, 8)

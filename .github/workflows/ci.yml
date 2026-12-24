@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  verify-web:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -29,8 +29,35 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run deterministic test suite
+      - name: Run unit & integration test suite
         run: npm test
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Mobile Chrome E2E suite
+        run: npm run test:e2e
+
+  verify-android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wayline-android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android JVM unit tests & Kotlin compile
+        run: ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin

@@ -98,6 +98,7 @@ export default function LondonMapCanvas({
   const chaseBearingRef = useRef<number | null>(null);
   const lastCameraTargetRef = useRef<{ center: Coordinates; bearing: number; key: string } | null>(null);
   const appliedXRayRef = useRef<boolean | null>(null);
+  const savedCameraRef = useRef<{ center: [number, number]; zoom: number; pitch: number; bearing: number } | null>(null);
 
   const [styleReady, setStyleReady] = useState(false);
   const [tileWarning, setTileWarning] = useState(false);
@@ -108,20 +109,22 @@ export default function LondonMapCanvas({
   onSelectStopRef.current = onSelectStop;
   liveHeadingRef.current = liveHeadingDeg;
 
-  // 1. Initialize MapLibre GL JS with real 3D extruded London buildings + fast zoomed-out loading
+  // 1. Initialize MapLibre GL JS with real 3D extruded London buildings + preserved camera across theme swaps
   useEffect(() => {
     if (!containerRef.current) return;
     let usedFallback = false;
+    let tileErrorCount = 0;
     maplibregl.setWorkerUrl('/maplibre-gl-worker.js');
 
+    const restored = savedCameraRef.current;
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: isDark ? STYLE_DARK : STYLE_LIGHT,
-      center: [DEFAULT_LONDON_CENTER.lon, DEFAULT_LONDON_CENTER.lat],
-      zoom: 14.2,
-      pitch: computeAdaptivePitch(14.2, is3DRef.current),
-      bearing: is3DRef.current ? -10 : 0,
-      attributionControl: false,
+      center: restored?.center ?? [DEFAULT_LONDON_CENTER.lon, DEFAULT_LONDON_CENTER.lat],
+      zoom: restored?.zoom ?? 14.2,
+      pitch: restored?.pitch ?? computeAdaptivePitch(14.2, is3DRef.current),
+      bearing: restored?.bearing ?? (is3DRef.current ? -10 : 0),
+      attributionControl: { compact: true },
     });
 
     const installWaylineLayers = () => {
@@ -456,6 +459,9 @@ export default function LondonMapCanvas({
     });
 
     map.on('error', () => {
+      tileErrorCount += 1;
+      // Ignore isolated transient tile blips so 3D buildings aren't permanently lost
+      if (tileErrorCount < 3) return;
       if (!usedFallback) {
         usedFallback = true;
         map.setStyle(isDark ? FALLBACK_DARK : FALLBACK_LIGHT);
@@ -466,6 +472,13 @@ export default function LondonMapCanvas({
 
     mapRef.current = map;
     return () => {
+      const c = map.getCenter();
+      savedCameraRef.current = {
+        center: [c.lng, c.lat],
+        zoom: map.getZoom(),
+        pitch: map.getPitch(),
+        bearing: map.getBearing(),
+      };
       calloutMarkersRef.current.forEach((m) => m.remove());
       calloutMarkersRef.current = [];
       youMarkerRef.current?.remove();
@@ -481,6 +494,7 @@ export default function LondonMapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
+    appliedXRayRef.current = null;
     if (activeSession?.isActive && is3D) return;
     if (map.getLayer('wayline-3d-buildings')) {
       map.setPaintProperty(
@@ -803,7 +817,24 @@ export default function LondonMapCanvas({
       youMarkerRef.current = null;
       youConeRef.current = null;
     }
-  }, [journey, activeSession, mutedPreviousJourney, nearbyStops, liveGps, styleReady, isDark, is3D]);
+    // Depend on structural leg/phase/GPS changes rather than 1 Hz underground progress ticks
+    // so DOM Markers aren't destroyed and recreated every second.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    journey?.id,
+    activeSession?.isActive,
+    activeSession?.journey.id,
+    activeSession?.progress.currentLegIndex,
+    activeSession?.progress.phase,
+    activeSession?.progress.travelledLegCoords,
+    activeSession?.progress.remainingLegCoords,
+    mutedPreviousJourney?.id,
+    nearbyStops,
+    liveGps,
+    styleReady,
+    isDark,
+    is3D,
+  ]);
 
   // 4c. Mode-Aware 3D Vehicles, X-Ray Glass Layer Ordering & Rear-Top Chase Camera
   useEffect(() => {

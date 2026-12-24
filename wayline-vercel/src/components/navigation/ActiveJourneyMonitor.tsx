@@ -12,6 +12,18 @@ import type { RerouteReason } from '@/domain/types';
 import { waylineApi } from '@/lib/api-client';
 import { useWaylineStore } from '@/store/wayline-store';
 
+export function requestIosCompassPermission(): void {
+  if (typeof window === 'undefined') return;
+  const doe = window.DeviceOrientationEvent as unknown as {
+    requestPermission?: () => Promise<'granted' | 'denied'>;
+  };
+  if (typeof doe?.requestPermission === 'function') {
+    void doe.requestPermission().catch(() => {
+      // Non-fatal: compass falls back to GPS course bearing
+    });
+  }
+}
+
 export function speakGuidance(text: string, enabled: boolean) {
   if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return;
@@ -76,10 +88,12 @@ export function ActiveJourneyMonitor() {
 
     let watchId: number | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let lastWatchFixMs = 0;
     let disposed = false;
 
-    const handlePos = ({ coords }: GeolocationPosition) => {
+    const handlePos = ({ coords }: GeolocationPosition, fromWatch = false) => {
       if (disposed) return;
+      if (fromWatch) lastWatchFixMs = Date.now();
       setLocationPermission(true);
       const heading =
         typeof coords.heading === 'number' && Number.isFinite(coords.heading) && coords.heading >= 0
@@ -111,21 +125,31 @@ export function ActiveJourneyMonitor() {
     const startTracking = () => {
       if (disposed || (typeof document !== 'undefined' && document.hidden)) return;
       if (watchId === null) {
-        watchId = navigator.geolocation.watchPosition(handlePos, handleErr, {
-          enableHighAccuracy: true,
-          maximumAge: 6_000,
-          timeout: 10_000,
-        });
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => handlePos(pos, true),
+          handleErr,
+          {
+            enableHighAccuracy: true,
+            maximumAge: 6_000,
+            timeout: 10_000,
+          }
+        );
       }
       if (pollTimer === null) {
+        // Fallback heartbeat ONLY when watchPosition has been silent for >= 10s (avoids battery drain & double strikes)
         pollTimer = setInterval(() => {
           if (disposed || (typeof document !== 'undefined' && document.hidden)) return;
-          navigator.geolocation.getCurrentPosition(handlePos, handleErr, {
-            enableHighAccuracy: true,
-            maximumAge: 5_000,
-            timeout: 8_000,
-          });
-        }, 6_000);
+          if (Date.now() - lastWatchFixMs < 10_000) return;
+          navigator.geolocation.getCurrentPosition(
+            (pos) => handlePos(pos, false),
+            handleErr,
+            {
+              enableHighAccuracy: true,
+              maximumAge: 5_000,
+              timeout: 8_000,
+            }
+          );
+        }, 10_000);
       }
     };
 

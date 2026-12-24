@@ -264,6 +264,7 @@ data class StopBoardModel(
   val checkedAtMs: Long = System.currentTimeMillis()
 )
 
+@Serializable
 enum class TripPhase {
   WALKING,
   AT_STOP,
@@ -271,11 +272,13 @@ enum class TripPhase {
   ARRIVED
 }
 
+@Serializable
 enum class PositionSource {
   GPS,
   ESTIMATED_UNDERGROUND
 }
 
+@Serializable
 data class RerouteNotice(
   val isFailure: Boolean = false,
   val headline: String,
@@ -286,6 +289,7 @@ data class RerouteNotice(
   val wasBlocking: Boolean = false
 )
 
+@Serializable
 data class ActiveTripState(
   val journey: JourneyModel,
   val previousMutedPath: List<GeoPoint> = emptyList(),
