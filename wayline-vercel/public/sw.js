@@ -2,12 +2,15 @@
 // Caches application shell assets for instant startup & offline active-journey access,
 // while NEVER caching or fabricating live /api/* transport responses as fresh!
 
-const SHELL_CACHE = 'wayline-shell-v1';
+const SHELL_CACHE = 'wayline-shell-v3';
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/icons/icon.svg',
-  '/icons/icon-maskable.svg',
+  '/wayline-launch.js',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {

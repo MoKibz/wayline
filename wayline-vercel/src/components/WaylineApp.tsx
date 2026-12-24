@@ -246,7 +246,13 @@ function WaylineWorkspace() {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
 
+    // Signal the synchronous opening launch overlay that the interactive app shell is mounted
+    const readyRaf = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('wayline:ready'));
+    });
+
     return () => {
+      window.cancelAnimationFrame(readyRaf);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('storage', onStorage);

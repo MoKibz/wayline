@@ -25,8 +25,11 @@ export const metadata: Metadata = {
     title: 'Wayline',
   },
   icons: {
-    icon: '/icons/icon.svg',
-    apple: '/icons/icon.svg',
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
 };
 
@@ -66,7 +69,11 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: colorSchemeInitScript }}
         />
       </head>
-      <body>{children}</body>
+      <body suppressHydrationWarning>
+        {children}
+        {/* Wayline opening launch overlay: runs synchronously on initial HTML paint, closes after 1.42s + wayline:ready */}
+        <script src="/wayline-launch.js" data-mode="manual" />
+      </body>
     </html>
   );
 }

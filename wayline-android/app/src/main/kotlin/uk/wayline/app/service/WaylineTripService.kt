@@ -173,7 +173,8 @@ class WaylineTripService : Service() {
     val header = if (eta.isNotBlank()) "$title · $eta" else title
 
     return NotificationCompat.Builder(this, CHANNEL_ONGOING)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_stat_wayline)
+      .setColor(0xFF003FF7.toInt())
       .setContentTitle(header)
       .setContentText(subtitle)
       .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
@@ -199,7 +200,8 @@ class WaylineTripService : Service() {
     )
 
     val notif = NotificationCompat.Builder(this, CHANNEL_ALERTS)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_stat_wayline)
+      .setColor(0xFF003FF7.toInt())
       .setContentTitle(title)
       .setContentText(detail)
       .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
