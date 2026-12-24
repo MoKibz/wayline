@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -519,7 +520,18 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       refreshNearbyStops(force = false)
     }
 
-    if (cur.surface == DockSurface.SEARCH && cur.destination != null && cur.origin != null && !cur.isPlanning && cur.pendingSaveSlot == null && cur.suggestions.isEmpty() && cur.destDisambig.isEmpty() && cur.isOnline) {
+    if (
+      TransitEngine.shouldAutoPlanSearchOnGps(
+        surfaceIsSearch = cur.surface == DockSurface.SEARCH,
+        confirmedDestinationName = cur.destination?.name,
+        destinationText = cur.destinationText,
+        hasOrigin = cur.origin != null,
+        isPlanning = cur.isPlanning,
+        hasPendingSaveSlot = cur.pendingSaveSlot != null,
+        hasSuggestionsOrDisambig = cur.suggestions.isNotEmpty() || cur.destDisambig.isNotEmpty(),
+        isOnline = cur.isOnline
+      )
+    ) {
       planCurrentRoute()
       return
     }
@@ -634,7 +646,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun buildGpsPlace(pt: GeoPoint): PlaceItem = PlaceItem(
-    id = "${"%.6f".format(pt.lat)},${"%.6f".format(pt.lon)}",
+    id = TransitEngine.formatCoordPair(pt),
     name = "Current location",
     subtitle = "Live GPS",
     point = pt,
@@ -704,7 +716,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     val london = ZoneId.of("Europe/London")
     val defZdt = ZonedDateTime.now(london).plusMinutes(15)
     val nextDate = if (mode == DepartureMode.NOW) null else (date ?: _state.value.scheduleDate ?: defZdt.toLocalDate().toString())
-    val nextTime = if (mode == DepartureMode.NOW) null else (time ?: _state.value.scheduleTime ?: defZdt.format(DateTimeFormatter.ofPattern("HH:mm")))
+    val nextTime = if (mode == DepartureMode.NOW) null else (time ?: _state.value.scheduleTime ?: defZdt.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))
     _state.update {
       it.copy(
         departureMode = mode,
@@ -946,7 +958,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
           customOriginOverride = text.isNotBlank(),
           editingOrigin = true,
           originText = text,
-          origin = if (text.isBlank()) null else PlaceItem(id = text.trim(), name = text.trim()),
+          // Keep confirmed origin null while typing a draft so GPS ticks never hijack mid-search
+          origin = null,
           originDisambig = emptyList(),
           errorToast = null
         )
@@ -954,7 +967,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         it.copy(
           activeField = SearchField.DESTINATION,
           destinationText = text,
-          destination = if (text.isBlank()) null else PlaceItem(id = text.trim(), name = text.trim()),
+          // Keep confirmed destination null while typing a draft so GPS ticks never auto-plan partial text
+          destination = null,
           destDisambig = emptyList(),
           errorToast = null
         )
@@ -1102,8 +1116,12 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     val liveOrig = _state.value.liveGps
       ?.takeIf { !_state.value.gpsOutsideLondon && !_state.value.customOriginOverride }
       ?.let(::buildGpsPlace)
-    val orig = liveOrig ?: _state.value.origin
-    val dest = _state.value.destination
+    val typedOrig = _state.value.originText.trim().takeIf { it.isNotBlank() && _state.value.customOriginOverride }
+      ?.let { PlaceItem(id = it, name = it) }
+    val typedDest = _state.value.destinationText.trim().takeIf { it.isNotBlank() }
+      ?.let { PlaceItem(id = it, name = it) }
+    val orig = liveOrig ?: _state.value.origin ?: typedOrig
+    val dest = _state.value.destination ?: typedDest
     val filt = _state.value.filter
     if (orig == null || dest == null) {
       _state.update {

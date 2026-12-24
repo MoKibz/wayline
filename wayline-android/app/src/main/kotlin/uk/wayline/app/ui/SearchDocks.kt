@@ -704,7 +704,7 @@ internal fun SearchDockSheet(
                     .horizontalScroll(rememberScrollState()),
                   horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                  val fmtTime = DateTimeFormatter.ofPattern("HH:mm")
+                  val fmtTime = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                   listOf(
                     "+15m" to { ZonedDateTime.now(londonZone).plusMinutes(15) },
                     "+30m" to { ZonedDateTime.now(londonZone).plusMinutes(30) },
@@ -785,7 +785,7 @@ internal fun SearchDockSheet(
                         TimePickerDialog(
                           context,
                           { _, h, min ->
-                            val picked = "%02d:%02d".format(h, min)
+                            val picked = TransitEngine.formatTimeHHmm(h, min)
                             onSetSchedule(state.departureMode, state.scheduleDate, picked)
                           },
                           curTime.hour,
@@ -797,7 +797,7 @@ internal fun SearchDockSheet(
                     contentAlignment = Alignment.CenterStart
                   ) {
                     Text(
-                      text = "%02d:%02d".format(curTime.hour, curTime.minute),
+                      text = TransitEngine.formatTimeHHmm(curTime.hour, curTime.minute),
                       style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                       color = palette.text
                     )

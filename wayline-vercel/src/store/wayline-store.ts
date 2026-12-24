@@ -14,6 +14,7 @@ import type {
   Journey,
   JourneyHistoryEntry,
   JourneyPreferences,
+  JourneyProgress,
   JourneySession,
   Location,
   ManualConfirmationAction,
@@ -77,6 +78,7 @@ export interface WaylineState {
   recommendedJourney: Journey | null;
   alternativeJourneys: Journey[];
   mutedPreviousJourney: Journey | null;
+  mutedPreviousProgress: JourneyProgress | null;
 
   // Active navigation & completion
   activeSession: JourneySession | null;
@@ -194,6 +196,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   recommendedJourney: null,
   alternativeJourneys: [],
   mutedPreviousJourney: null,
+  mutedPreviousProgress: null,
 
   activeSession: null,
   completionSummary: null,
@@ -733,18 +736,29 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
 
     const replacement = result.replacementJourney;
     const firstLeg = replacement?.legs[0];
+    // Always preserve the real active journey (with full geometry) rather than an empty synthetic fallback
+    const preservedPreviousJourney =
+      session.journey.geometry.coordinates.length > 0
+        ? session.journey
+        : result.previousJourney;
+    const preservedPreviousProgress: JourneyProgress = { ...session.progress };
+
+    const resetProgress: JourneyProgress = replacement
+      ? {
+          currentLegIndex: 0,
+          phase: firstLeg?.mode === 'walking' ? 'walking_leg' : 'wait_to_board',
+          completedLegIndices: [],
+          startedAt: session.progress.startedAt,
+          confirmations: session.progress.confirmations,
+          lastKnownGps: session.progress.lastKnownGps,
+          offRouteStrikes: 0,
+        }
+      : session.progress;
 
     const updatedSession: JourneySession = {
       ...session,
       journey: replacement || session.journey,
-      progress: replacement
-        ? {
-            ...session.progress,
-            currentLegIndex: 0,
-            phase: firstLeg?.mode === 'walking' ? 'walking_leg' : 'wait_to_board',
-            completedLegIndices: [],
-          }
-        : session.progress,
+      progress: resetProgress,
       lastCheckedAt: result.occurredAt,
       lastReroutedAt: result.occurredAt,
       activeRerouteAlert: result,
@@ -755,7 +769,8 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     set({
       activeSession: updatedSession,
       recommendedJourney: replacement || state.recommendedJourney,
-      mutedPreviousJourney: result.previousJourney,
+      mutedPreviousJourney: preservedPreviousJourney,
+      mutedPreviousProgress: preservedPreviousProgress,
       screen: 'recovery',
       activeTab: 'explore',
     });
@@ -775,12 +790,13 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     set({
       activeSession: updatedSession,
       mutedPreviousJourney: null,
+      mutedPreviousProgress: null,
       screen: 'active',
     });
   },
 
   revertRerouteToPrevious: () => {
-    const { activeSession, mutedPreviousJourney } = get();
+    const { activeSession, mutedPreviousJourney, mutedPreviousProgress } = get();
     if (!activeSession || !mutedPreviousJourney) {
       get().acceptRerouteAndContinue();
       return;
@@ -788,6 +804,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     const updatedSession: JourneySession = {
       ...activeSession,
       journey: mutedPreviousJourney,
+      progress: mutedPreviousProgress || activeSession.progress,
       activeRerouteAlert: null,
     };
     void persistOfflineSession(updatedSession);
@@ -795,6 +812,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       activeSession: updatedSession,
       recommendedJourney: mutedPreviousJourney,
       mutedPreviousJourney: null,
+      mutedPreviousProgress: null,
       screen: 'active',
     });
   },
@@ -841,6 +859,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     set({
       activeSession: null,
       mutedPreviousJourney: null,
+      mutedPreviousProgress: null,
       history: nextHistory,
       completionSummary: completed
         ? {

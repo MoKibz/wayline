@@ -260,6 +260,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       followUser = state.followUser,
       is3D = state.is3D,
       isDark = palette.isDark,
+      isOnline = state.isOnline,
       reducedMotion = state.reducedMotion,
       recenterTrigger = state.recenterTick,
       replayTrigger = state.replayTick,

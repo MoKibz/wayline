@@ -1,5 +1,6 @@
 package uk.wayline.app.domain
 
+import java.util.Locale
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.max
@@ -140,9 +141,49 @@ object TransitEngine {
     return iso.take(5)
   }
 
+  fun formatCoord5(value: Double): String = String.format(Locale.ROOT, "%.5f", value)
+
+  fun formatCoord6(value: Double): String = String.format(Locale.ROOT, "%.6f", value)
+
+  fun formatCoordPair(pt: GeoPoint): String = "${formatCoord6(pt.lat)},${formatCoord6(pt.lon)}"
+
+  fun formatTimeHHmm(hour: Int, minute: Int): String =
+    String.format(Locale.ROOT, "%02d:%02d", hour, minute)
+
+  fun formatPoundsFromPence(pence: Int): String =
+    String.format(Locale.UK, "£%.2f", pence / 100.0)
+
+  fun shouldAutoPlanSearchOnGps(
+    surfaceIsSearch: Boolean,
+    confirmedDestinationName: String?,
+    destinationText: String,
+    hasOrigin: Boolean,
+    isPlanning: Boolean,
+    hasPendingSaveSlot: Boolean,
+    hasSuggestionsOrDisambig: Boolean,
+    isOnline: Boolean
+  ): Boolean {
+    if (!surfaceIsSearch || confirmedDestinationName.isNullOrBlank()) return false
+    if (!hasOrigin || isPlanning || hasPendingSaveSlot || hasSuggestionsOrDisambig || !isOnline) {
+      return false
+    }
+    return destinationText.trim() == confirmedDestinationName.trim()
+  }
+
+  fun shouldReloadMapStyle(
+    styleReady: Boolean,
+    styleLoadFailed: Boolean,
+    appliedDark: Boolean?,
+    isDark: Boolean,
+    isOnline: Boolean
+  ): Boolean {
+    if (appliedDark != isDark) return true
+    return !styleReady && styleLoadFailed && isOnline
+  }
+
   fun formatDistance(metres: Int): String {
     return if (metres >= 1000) {
-      "${"%.1f".format(metres / 1000.0)} km"
+      String.format(Locale.ROOT, "%.1f km", metres / 1000.0)
     } else {
       "${metres.coerceAtLeast(10)} m"
     }
@@ -854,7 +895,7 @@ object TransitEngine {
 
     if (trip.liveGps != null) {
       return PlaceItem(
-        id = "${"%.6f".format(trip.liveGps.lat)},${"%.6f".format(trip.liveGps.lon)}",
+        id = formatCoordPair(trip.liveGps),
         name = "Current location",
         point = trip.liveGps,
         isGps = true

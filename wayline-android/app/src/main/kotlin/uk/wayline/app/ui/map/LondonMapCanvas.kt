@@ -23,6 +23,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.ln
@@ -100,6 +101,8 @@ import kotlin.math.pow
 
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
+private const val STYLE_FALLBACK_DARK = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+private const val STYLE_FALLBACK_LIGHT = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
 private const val LONDON_LAT = 51.5154
 private const val LONDON_LON = -0.1310
 
@@ -114,6 +117,7 @@ fun LondonMapCanvas(
   followUser: Boolean,
   is3D: Boolean,
   isDark: Boolean,
+  isOnline: Boolean = true,
   reducedMotion: Boolean,
   recenterTrigger: Int,
   replayTrigger: Int,
@@ -141,9 +145,13 @@ fun LondonMapCanvas(
 
   var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
   var styleReady by remember { mutableStateOf(false) }
+  var styleLoadFailed by remember { mutableStateOf(false) }
+  var useFallbackStyle by remember { mutableStateOf(false) }
+  var styleRetryTick by remember { mutableStateOf(0) }
   var appliedDark by remember { mutableStateOf<Boolean?>(null) }
   var initialGpsCentered by remember { mutableStateOf(false) }
   val currentIs3D by rememberUpdatedState(is3D)
+  val currentIsOnline by rememberUpdatedState(isOnline)
   val currentReducedMotion by rememberUpdatedState(reducedMotion)
   val currentOnGesture by rememberUpdatedState(onUserGesture)
   val currentOnSelectStop by rememberUpdatedState(onSelectStop)
@@ -153,32 +161,68 @@ fun LondonMapCanvas(
   val chaseState = remember { ChaseRuntimeState() }
 
   DisposableEffect(lifecycleOwner, mapView) {
+    var destroyed = false
+    fun destroyOnce() {
+      if (!destroyed) {
+        destroyed = true
+        mapView.onDestroy()
+      }
+    }
+    val failListener = MapView.OnDidFailLoadingMapListener {
+      styleLoadFailed = true
+      if (currentIsOnline && !useFallbackStyle) {
+        useFallbackStyle = true
+        styleRetryTick += 1
+      }
+    }
+    mapView.addOnDidFailLoadingMapListener(failListener)
+
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_START -> mapView.onStart()
         Lifecycle.Event.ON_RESUME -> mapView.onResume()
         Lifecycle.Event.ON_PAUSE -> mapView.onPause()
         Lifecycle.Event.ON_STOP -> mapView.onStop()
-        Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+        Lifecycle.Event.ON_DESTROY -> destroyOnce()
         else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
+      mapView.removeOnDidFailLoadingMapListener(failListener)
       lifecycleOwner.lifecycle.removeObserver(observer)
-      mapView.onDestroy()
+      destroyOnce()
     }
   }
 
-  // 1. Load vector map style, optimize zoomed-out tile fetching, and set up 3D buildings & luminous route layers
-  LaunchedEffect(mapInstance, isDark) {
+  // 1. Load vector map style, retry automatically when reconnecting from offline/underground, and set up 3D layers
+  LaunchedEffect(mapInstance, isDark, isOnline, styleRetryTick) {
     val map = mapInstance ?: return@LaunchedEffect
-    if (appliedDark == isDark && styleReady) return@LaunchedEffect
+    val needsReload = TransitEngine.shouldReloadMapStyle(
+      styleReady = styleReady,
+      styleLoadFailed = styleLoadFailed,
+      appliedDark = appliedDark,
+      isDark = isDark,
+      isOnline = isOnline
+    )
+    if (!needsReload && styleReady) return@LaunchedEffect
+
+    // If reconnecting online after an offline failure, try primary OpenFreeMap first (for 3D buildings)
+    if (isOnline && styleLoadFailed && !styleReady && useFallbackStyle && styleRetryTick == 0) {
+      useFallbackStyle = false
+    }
+
     styleReady = false
+    styleLoadFailed = false
     appliedDark = isDark
     slotSignatureCache.clear()
     chaseState.appliedXRay = null
-    val url = if (isDark) STYLE_DARK else STYLE_LIGHT
+    val url = when {
+      useFallbackStyle && isDark -> STYLE_FALLBACK_DARK
+      useFallbackStyle -> STYLE_FALLBACK_LIGHT
+      isDark -> STYLE_DARK
+      else -> STYLE_LIGHT
+    }
 
     map.uiSettings.apply {
       isCompassEnabled = false
@@ -193,6 +237,7 @@ fun LondonMapCanvas(
 
     map.setStyle(Style.Builder().fromUri(url)) { style ->
       setupWaylineLayers(style, isDark, currentIs3D, densityScale, slotSignatureCache)
+      styleLoadFailed = false
       styleReady = true
     }
   }
@@ -1487,5 +1532,5 @@ private fun contrastingTextColor(argb: Long): Int {
 
 private fun hexString(argb: Long): String {
   val rgb = (argb and 0xFFFFFF).toInt()
-  return String.format("#%06X", rgb)
+  return String.format(Locale.ROOT, "#%06X", rgb)
 }

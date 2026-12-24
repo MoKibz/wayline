@@ -313,11 +313,14 @@ class TflRepository(
     direction: String?
   ): List<ArrivalItem> = fetchArrivalsResult(stopId, lineId, direction).getOrDefault(emptyList())
 
+  internal fun buildNearbyStopsPath(lat: Double, lon: Double, radius: Int): String =
+    "api/stops/nearby?lat=${TransitEngine.formatCoord5(lat)}&lon=${TransitEngine.formatCoord5(lon)}&radius=$radius"
+
   /**
    * Fetches nearby London stations & bus stops around coordinates via Wayline Gateway (`GET /api/stops/nearby`).
    */
   suspend fun fetchNearbyStopsResult(lat: Double, lon: Double, radius: Int = 450): Result<List<NearbyStopModel>> {
-    val path = "api/stops/nearby?lat=${"%.5f".format(lat)}&lon=${"%.5f".format(lon)}&radius=$radius"
+    val path = buildNearbyStopsPath(lat, lon, radius)
     val res = getCachedJson(apiUrl(path), ttlSeconds = 60)
     if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Nearby stops unavailable"))
 
@@ -498,9 +501,9 @@ class TflRepository(
   suspend fun fetchLineBoard(activeLineIds: Set<String> = emptySet()): List<LineStatusItem> =
     fetchLineBoardResult(activeLineIds).getOrDefault(emptyList())
 
-  private fun placeToGatewayJson(place: PlaceItem): JsonObject = buildJsonObject {
+  internal fun placeToGatewayJson(place: PlaceItem): JsonObject = buildJsonObject {
     val effectiveId = if (place.isGps && place.point != null) {
-      "${"%.6f".format(place.point.lat)},${"%.6f".format(place.point.lon)}"
+      TransitEngine.formatCoordPair(place.point)
     } else {
       place.id.ifBlank { place.name }
     }
@@ -769,7 +772,7 @@ class TflRepository(
     if (pence <= 0) return null
     return JourneyFare(
       totalCostPence = pence,
-      formattedCost = obj["formattedCost"]?.jsonPrimitive?.content ?: "£${"%.2f".format(pence / 100.0)}",
+      formattedCost = obj["formattedCost"]?.jsonPrimitive?.content ?: TransitEngine.formatPoundsFromPence(pence),
       chargeLevel = obj["chargeLevel"]?.jsonPrimitive?.content,
       peakPence = obj["peakPence"]?.jsonPrimitive?.intOrNull,
       offPeakPence = obj["offPeakPence"]?.jsonPrimitive?.intOrNull,

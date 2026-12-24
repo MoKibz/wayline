@@ -1,5 +1,6 @@
 package uk.wayline.app.domain
 
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -598,7 +599,7 @@ object Navigation3DEngine {
 
   private fun hexColorString(argb: Long): String {
     val rgb = (argb and 0x00FFFFFFL).toInt()
-    return String.format("#%06X", rgb)
+    return String.format(Locale.ROOT, "#%06X", rgb)
   }
 
   fun buildExtrusionScene(

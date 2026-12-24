@@ -17,6 +17,7 @@ build/
 **/.env.*
 !**/.env.example
 **/local.properties
+**/keystore.properties
 
 # Android Gradle & build artifacts
 **/.gradle/

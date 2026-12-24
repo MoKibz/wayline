@@ -13,6 +13,33 @@ val localProps = Properties().apply {
   }
 }
 
+val keystoreProps = Properties().apply {
+  val file = rootProject.file("keystore.properties")
+  if (file.exists()) {
+    file.inputStream().use { load(it) }
+  }
+}
+
+fun signingProp(key: String, envKey: String): String? =
+  (keystoreProps.getProperty(key) ?: localProps.getProperty(key) ?: System.getenv(envKey))
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+
+val releaseStorePath = signingProp("storeFile", "WAYLINE_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("storePassword", "WAYLINE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "WAYLINE_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "WAYLINE_KEY_PASSWORD")
+val hasReleaseSigning =
+  releaseStorePath != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null &&
+    rootProject.file(releaseStorePath).exists()
+
+val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
+val isReleaseApkBuild =
+  gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) } && !isBundleBuild
+
 val waylineApiBaseUrl: String =
   (localProps.getProperty("WAYLINE_API_BASE_URL")
     ?: System.getenv("WAYLINE_API_BASE_URL")
@@ -34,10 +61,42 @@ android {
     buildConfigField("String", "WAYLINE_API_BASE_URL", "\"${waylineApiBaseUrl.replace("\"", "\\\"")}\"")
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = rootProject.file(releaseStorePath!!)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+        enableV2Signing = true
+        enableV3Signing = true
+      }
+    }
+  }
+
+  splits {
+    abi {
+      // Strip x86/x86_64 emulator libs (~22 MB) from release APKs while keeping debug emulator builds working
+      isEnable = isReleaseApkBuild
+      reset()
+      include("arm64-v8a", "armeabi-v7a")
+      isUniversalApk = false
+    }
+  }
+
+  bundle {
+    abi {
+      enableSplit = true
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

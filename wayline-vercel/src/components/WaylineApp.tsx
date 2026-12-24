@@ -276,14 +276,20 @@ function WaylineWorkspace() {
     return () => obs.disconnect();
   }, [screen, previewExpanded, activeExpanded]);
 
-  // Sync text inputs when store origin/destination update
+  // Sync text inputs when store origin/destination update externally (selection, swap, GPS),
+  // without stripping trailing spaces while the user is typing.
   useEffect(() => {
-    if (origin && origin.type !== 'gps') setOriginQuery(origin.name);
-    else if (origin?.type === 'gps') setOriginQuery('Current location');
+    if (origin && origin.type !== 'gps') {
+      setOriginQuery((prev) => (prev.trim() === origin.name ? prev : origin.name));
+    } else if (origin?.type === 'gps') {
+      setOriginQuery('Current location');
+    }
   }, [origin]);
 
   useEffect(() => {
-    if (destination) setDestQuery(destination.name);
+    if (destination) {
+      setDestQuery((prev) => (prev.trim() === destination.name ? prev : destination.name));
+    }
   }, [destination]);
 
   // Update page title dynamically
@@ -1173,6 +1179,7 @@ function WaylineWorkspace() {
                   <input
                     ref={destInputRef}
                     type="text"
+                    aria-label="Destination"
                     value={destQuery}
                     onFocus={() => setActiveField('destination')}
                     onChange={(e) => {
@@ -1220,6 +1227,7 @@ function WaylineWorkspace() {
                   <div className="flex flex-1 flex-col gap-2">
                     <input
                       type="text"
+                      aria-label="Starting location"
                       value={originQuery}
                       onFocus={() => setActiveField('origin')}
                       onChange={(e) => {
@@ -1243,6 +1251,7 @@ function WaylineWorkspace() {
                     <input
                       ref={destInputRef}
                       type="text"
+                      aria-label="Destination"
                       value={destQuery}
                       onFocus={() => setActiveField('destination')}
                       onChange={(e) => {

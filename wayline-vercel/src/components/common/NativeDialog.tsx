@@ -26,6 +26,7 @@ export function NativeModalDialog({
   children,
 }: NativeModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closingProgrammaticallyRef = useRef(false);
   const titleId = useId();
 
   useEffect(() => {
@@ -33,8 +34,10 @@ export function NativeModalDialog({
     if (!dialog) return;
 
     if (open && !dialog.open) {
+      closingProgrammaticallyRef.current = false;
       dialog.showModal();
     } else if (!open && dialog.open) {
+      closingProgrammaticallyRef.current = true;
       dialog.close();
     }
   }, [open]);
@@ -45,6 +48,13 @@ export function NativeModalDialog({
 
     const handleClose = () => {
       dialog.returnValue = '';
+      // Ignore the async native `close` event from a programmatic `open: true -> false`
+      // transition so switching from one modal directly to another (e.g. Nearby -> Stop Board)
+      // never calls onClose() one tick later and clobbers the newly opened modal.
+      if (closingProgrammaticallyRef.current) {
+        closingProgrammaticallyRef.current = false;
+        return;
+      }
       onClose();
     };
 
@@ -92,6 +102,8 @@ export function NativeModalDialog({
   return (
     <dialog
       ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={titleId}
       className="mb-0 mt-auto w-full max-w-[34rem] rounded-t-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-0 text-[var(--wl-text)] shadow-2xl sm:m-auto sm:rounded-[26px]"
@@ -102,9 +114,9 @@ export function NativeModalDialog({
         </div>
         <div className="flex items-start justify-between gap-3 border-b border-[var(--wl-border)] px-5 py-3.5">
           <div className="min-w-0">
-            <h1 id={titleId} className="font-display text-lg font-bold tracking-tight">
+            <h2 id={titleId} className="font-display text-lg font-bold tracking-tight">
               {title}
-            </h1>
+            </h2>
             {subtitle && (
               <p className="mt-0.5 text-xs text-[var(--wl-muted)]">{subtitle}</p>
             )}
