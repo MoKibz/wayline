@@ -22,6 +22,7 @@ import {
 } from '@/domain/geo';
 import { evaluateRerouteDecision } from '@/domain/rerouting';
 import {
+  hasTrivialMicroHop,
   isJourneyModeEligible,
   isTransitLeg,
   rankAndExplainJourneys,
@@ -872,6 +873,9 @@ function buildTflJourneyQueryParams(
       'accessibilityPreference',
       'NoSolidStairs,NoEscalators,StepFreeToVehicle,StepFreeToPlatform'
     );
+  } else if (preferences.profile !== 'least-walking') {
+    // Ask TfL to surface direct walking alternatives alongside short transit hops
+    params.set('alternativeWalking', 'true');
   }
 
   if (
@@ -1106,6 +1110,62 @@ export async function planJourneys(
 
   let candidates = enriched.journeys;
   let freshness = enriched.freshness;
+
+  // If TfL returned ONLY journeys containing trivial 1-stop bus micro-hops (e.g. 1-min 1-stop bus)
+  // and user did NOT request least-walking/step-free, probe a clean walk or rail+walk alternative!
+  const nonBlockedCandidates = candidates.filter((j) => !j.isBlocked);
+  const allHaveMicroHop =
+    nonBlockedCandidates.length > 0 && nonBlockedCandidates.every(hasTrivialMicroHop);
+  const allowMicroHopProbe =
+    preferences.profile !== 'least-walking' && !stepFreeRequired && allHaveMicroHop;
+
+  if (allowMicroHopProbe) {
+    const hasRailLeg = nonBlockedCandidates.some((j) =>
+      j.legs.some((l) => isTransitLeg(l) && l.mode !== 'public-bus')
+    );
+    const origCoords = resolvedOrigin.resolvedLocation.coordinates;
+    const destCoords = resolvedDestination.resolvedLocation.coordinates;
+    const straightLineM =
+      isValidCoordinates(origCoords) && isValidCoordinates(destCoords)
+        ? haversineMetres(origCoords, destCoords)
+        : null;
+
+    const probeModesParam =
+      !hasRailLeg && (straightLineM === null || straightLineM <= 2_200)
+        ? 'walking'
+        : hasRailLeg && preferences.profile !== 'bus-only'
+          ? 'tube,elizabeth-line,overground,dlr,tram,national-rail,walking'
+          : null;
+
+    if (probeModesParam) {
+      try {
+        const probeParams = new URLSearchParams(queryParams.toString());
+        probeParams.set('mode', probeModesParam);
+        const probeRaw = await fetchTflJson<RawTflJourneyResponse>(
+          `/Journey/JourneyResults/${encodeURIComponent(
+            resolvedOrigin.param
+          )}/to/${encodeURIComponent(resolvedDestination.param)}?${probeParams.toString()}`,
+          CACHE_TTL.JOURNEY_SECONDS,
+          { env, allow300Disambiguation: true, allow404Empty: { journeys: [] } }
+        );
+        if (probeRaw.data.journeys?.length) {
+          const probeEnriched = await normalizeAndEnrichJourneys({
+            rawJourneys: probeRaw.data.journeys.slice(0, 2),
+            origin: resolvedOrigin.resolvedLocation,
+            destination: resolvedDestination.resolvedLocation,
+            preferences,
+            stepFreeRequired,
+            baseFetchedAt: probeRaw.fetchedAt,
+            baseIsCached: probeRaw.isCached,
+            env,
+          });
+          candidates = [...candidates, ...probeEnriched.journeys];
+        }
+      } catch {
+        // Optional clean-walk probe; keep primary candidates intact on upstream failure
+      }
+    }
+  }
 
   // Deduplicate identical journey IDs
   const byId = new Map<string, Journey>();

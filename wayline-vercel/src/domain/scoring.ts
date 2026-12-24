@@ -12,6 +12,40 @@ export function isTransitLeg(leg: Pick<JourneyLeg, 'mode'>): boolean {
 }
 
 /**
+ * Counts actual traversed stops on a transit leg without double-counting boarding/alighting stops
+ * that TfL frequently includes inside `leg.path.stopPoints`.
+ */
+export function countLegStops(leg: JourneyLeg): number {
+  if (!isTransitLeg(leg)) return 0;
+  const boardId = (leg.boardingStopId || leg.boardingStop?.naptanId || leg.boardingStop?.id || '').toUpperCase();
+  const alightId = (leg.alightingStopId || leg.alightingStop?.naptanId || leg.alightingStop?.id || '').toUpperCase();
+  const strictlyIntermediate = leg.intermediateStops.filter((s) => {
+    const sid = (s.naptanId || s.id || '').toUpperCase();
+    if (!sid) return true;
+    return sid !== boardId && sid !== alightId;
+  });
+  return strictlyIntermediate.length + 1;
+}
+
+/**
+ * Identifies trivial 1-stop / ultra-short transit micro-hops (e.g. boarding a bus for 1 stop / 1 min
+ * instead of walking 2 extra minutes).
+ */
+export function isTrivialMicroHopLeg(leg: JourneyLeg): boolean {
+  if (!isTransitLeg(leg)) return false;
+  const stops = countLegStops(leg);
+  const dur = leg.estimatedDurationMinutes;
+  if (leg.mode === 'public-bus') {
+    return (stops <= 1 && dur <= 3) || (stops === 2 && dur <= 2);
+  }
+  return stops <= 1 && dur <= 2;
+}
+
+export function hasTrivialMicroHop(journey: Journey): boolean {
+  return journey.legs.some(isTrivialMicroHopLeg);
+}
+
+/**
  * Resolves the effective set of permitted transit modes from the user's preference profile
  * and optional mode filter toggles. Walking is always permitted as connector segments.
  */
@@ -138,13 +172,44 @@ export function scoreJourney(journey: Journey, preferences: JourneyPreferences):
 
   const uncertaintyPenalty = journey.hasUncertainStops ? weights.uncertainStopPenaltyMinutes : 0;
 
+  // Penalize trivial 1-stop / ultra-short bus or rail micro-hops and real boarding/wait friction
+  // unless the user explicitly requested minimum walking or step-free accessibility.
+  let microHopAndBoardingPenalty = 0;
+  const respectShortHops =
+    preferences.profile === 'least-walking' ||
+    preferences.profile === 'step-free' ||
+    preferences.stepFree;
+
+  if (!respectShortHops) {
+    const baseBoardingFriction = preferences.profile === 'bus-only' ? 0.5 : 1.5;
+    for (const leg of journey.legs) {
+      if (!isTransitLeg(leg)) continue;
+      microHopAndBoardingPenalty += baseBoardingFriction;
+      const stops = countLegStops(leg);
+      const dur = leg.estimatedDurationMinutes;
+
+      if (leg.mode === 'public-bus') {
+        if (stops <= 1 && dur <= 3) {
+          microHopAndBoardingPenalty += 8.0;
+        } else if (stops === 2 && dur <= 3) {
+          microHopAndBoardingPenalty += 4.5;
+        } else if (stops <= 3 && dur <= 4) {
+          microHopAndBoardingPenalty += 2.5;
+        }
+      } else if (stops <= 1 && dur <= 2) {
+        microHopAndBoardingPenalty += 6.0;
+      }
+    }
+  }
+
   return (
     blockedPenalty +
     journey.estimatedDurationMinutes * weights.durationWeight +
     journey.walkingDurationMinutes * weights.walkingWeight +
     journey.changesCount * weights.changePenaltyMinutes +
     disruptionPenalty +
-    uncertaintyPenalty
+    uncertaintyPenalty +
+    microHopAndBoardingPenalty
   );
 }
 
@@ -219,8 +284,14 @@ export function rankAndExplainJourneys(
   const minDuration = Math.min(...usable.map((u) => u.estimatedDurationMinutes));
   const minChanges = Math.min(...usable.map((u) => u.changesCount));
   const minWalking = Math.min(...usable.map((u) => u.walkingDurationMinutes));
+  const winnerIsPureWalk = winner.legs.length > 0 && winner.legs.every((l) => l.mode === 'walking');
+  const avoidedMicroHop = !hasTrivialMicroHop(winner) && others.some(hasTrivialMicroHop);
 
-  if (preferences.profile === 'bus-only') {
+  if (avoidedMicroHop && winnerIsPureWalk) {
+    reasons.push('Walk directly — avoids a 1-stop hop');
+  } else if (avoidedMicroHop) {
+    reasons.push('Avoids an unnecessary 1-stop hop');
+  } else if (preferences.profile === 'bus-only') {
     reasons.push(
       winner.estimatedDurationMinutes === minDuration
         ? 'Fastest available bus route'

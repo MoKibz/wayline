@@ -811,6 +811,28 @@ object TransitEngine {
     }
   }
 
+  fun countLegStops(leg: JourneyLegModel): Int {
+    if (!leg.mode.isTransit) return 0
+    val boardId = leg.fromStopId?.uppercase().orEmpty()
+    val alightId = leg.toStopId?.uppercase().orEmpty()
+    val strictlyIntermediate = leg.intermediateStops.count { s ->
+      val sid = s.id.uppercase()
+      sid.isBlank() || (sid != boardId && sid != alightId)
+    }
+    return strictlyIntermediate + 1
+  }
+
+  fun isTrivialMicroHopLeg(leg: JourneyLegModel): Boolean {
+    if (!leg.mode.isTransit) return false
+    val stops = countLegStops(leg)
+    val dur = leg.durationMinutes
+    return if (leg.mode == TransportMode.BUS) {
+      (stops <= 1 && dur <= 3) || (stops == 2 && dur <= 2)
+    } else {
+      stops <= 1 && dur <= 2
+    }
+  }
+
   fun scoreAndRankJourneys(
     candidates: List<JourneyModel>,
     filter: RouteFilter
@@ -818,11 +840,33 @@ object TransitEngine {
     val eligible = candidates.filter { isEligibleForFilter(it, filter) }
     if (eligible.isEmpty()) return null to emptyList()
 
+    val respectShortHops = filter == RouteFilter.LEAST_WALK || filter == RouteFilter.STEP_FREE
+
     val scored = eligible.map { j ->
       val blockedPenalty = if (j.isBlocked || (filter == RouteFilter.STEP_FREE && !j.stepFreeOk)) 100_000.0 else 0.0
       val majorAlerts = j.legs.flatMap { it.alerts }.count { it.isMajor }
       val minorAlerts = j.legs.flatMap { it.alerts }.count { !it.isMajor }
       val uncertaintyPenalty = if (j.hasUnverifiedStops) 1.5 else 0.0
+
+      var microHopAndBoardingPenalty = 0.0
+      if (!respectShortHops) {
+        val baseBoarding = if (filter == RouteFilter.BUS_ONLY) 0.5 else 1.5
+        for (leg in j.legs) {
+          if (!leg.mode.isTransit) continue
+          microHopAndBoardingPenalty += baseBoarding
+          val stops = countLegStops(leg)
+          val dur = leg.durationMinutes
+          if (leg.mode == TransportMode.BUS) {
+            when {
+              stops <= 1 && dur <= 3 -> microHopAndBoardingPenalty += 8.0
+              stops == 2 && dur <= 3 -> microHopAndBoardingPenalty += 4.5
+              stops <= 3 && dur <= 4 -> microHopAndBoardingPenalty += 2.5
+            }
+          } else if (stops <= 1 && dur <= 2) {
+            microHopAndBoardingPenalty += 6.0
+          }
+        }
+      }
 
       val score = blockedPenalty + when (filter) {
         RouteFilter.FASTEST, RouteFilter.BUS_ONLY, RouteFilter.RAIL_ONLY ->
@@ -833,7 +877,7 @@ object TransitEngine {
           j.durationMinutes * 0.75 + j.walkMinutes * 2.6 + j.changes * 3.0 + majorAlerts * 6.0
         RouteFilter.STEP_FREE ->
           j.durationMinutes * 0.85 + j.changes * 5.5 + j.walkMinutes * 0.8 + majorAlerts * 7.0
-      } + uncertaintyPenalty
+      } + uncertaintyPenalty + microHopAndBoardingPenalty
 
       j.copy(score = score)
     }.sortedBy { it.score }
