@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -149,7 +150,9 @@ import uk.wayline.app.ui.components.LineColorPill
 import uk.wayline.app.ui.components.LondonStopDisc
 import uk.wayline.app.ui.components.ModeColorDots
 import uk.wayline.app.ui.components.ProportionalJourneyBar
+import uk.wayline.app.ui.components.RouteFindingProgressStrip
 import uk.wayline.app.ui.components.VerticalTubeSpine
+import uk.wayline.app.ui.components.waylineTactileClick
 import uk.wayline.app.ui.map.LondonMapCanvas
 import uk.wayline.app.ui.theme.LiveGpsBlue
 import uk.wayline.app.ui.theme.LocalWaylinePalette
@@ -182,8 +185,8 @@ internal fun IdleMapDock(
     shadowElevation = 14.dp
   ) {
     Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
       Row(
         modifier = Modifier
@@ -191,7 +194,7 @@ internal fun IdleMapDock(
           .height(52.dp)
           .clip(RoundedCornerShape(16.dp))
           .background(palette.elevated)
-          .clickable(onClick = onTapSearch)
+          .waylineTactileClick(onClick = onTapSearch)
           .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -243,6 +246,10 @@ internal fun IdleMapDock(
         }
       }
 
+      AnimatedVisibility(visible = state.isPlanning) {
+        RouteFindingProgressStrip(label = "Finding best London route…")
+      }
+
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -254,7 +261,7 @@ internal fun IdleMapDock(
             .height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(palette.gpsSurface)
-            .clickable(onClick = onTapNearby)
+            .waylineTactileClick(onClick = onTapNearby)
             .padding(horizontal = 12.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -306,7 +313,7 @@ private fun QuickSlotChip(icon: ImageVector, label: String, onClick: () -> Unit)
       .height(40.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(palette.elevated)
-      .clickable(onClick = onClick)
+      .waylineTactileClick(onClick = onClick)
       .padding(horizontal = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -363,8 +370,8 @@ internal fun SearchDockSheet(
     shadowElevation = 18.dp
   ) {
     Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -712,14 +719,14 @@ internal fun SearchDockSheet(
                   ).forEach { (lbl, fn) ->
                     Box(
                       modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(palette.sheet)
                         .clickable {
                           val t = fn()
                           onSetSchedule(state.departureMode, t.toLocalDate().toString(), t.format(fmtTime))
                         }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 12.dp),
                       contentAlignment = Alignment.Center
                     ) {
                       Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.text)
@@ -727,14 +734,14 @@ internal fun SearchDockSheet(
                   }
                   Box(
                     modifier = Modifier
-                      .height(30.dp)
-                      .clip(RoundedCornerShape(8.dp))
+                      .height(36.dp)
+                      .clip(RoundedCornerShape(10.dp))
                       .background(palette.sheet)
                       .clickable {
                         val tom = ZonedDateTime.now(londonZone).toLocalDate().plusDays(1).toString()
                         onSetSchedule(state.departureMode, tom, "08:30")
                       }
-                      .padding(horizontal = 10.dp),
+                      .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                   ) {
                     Text("Tom 08:30", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.text)
@@ -833,6 +840,10 @@ internal fun SearchDockSheet(
         }
       }
 
+      AnimatedVisibility(visible = state.isPlanning) {
+        RouteFindingProgressStrip(label = "Calculating route & checking stops…")
+      }
+
       val activeDisambig = if (state.originDisambig.isNotEmpty()) state.originDisambig else state.destDisambig
       val listToShow = if (activeDisambig.isNotEmpty()) activeDisambig else state.suggestions
 
@@ -887,7 +898,10 @@ internal fun SearchDockSheet(
                   Text(
                     text = item.subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtle
+                    color = palette.subtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 112.dp)
                   )
                 }
               }
@@ -895,20 +909,29 @@ internal fun SearchDockSheet(
           }
         }
       } else if (state.pendingSaveSlot == null && state.origin != null && state.destination != null) {
-        Box(
+        Row(
           modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(palette.primaryActionBg)
-            .clickable {
+            .waylineTactileClick(enabled = !state.isPlanning) {
               focusManager.clearFocus()
               onSubmit()
             },
-          contentAlignment = Alignment.Center
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.Center
         ) {
+          if (state.isPlanning) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(16.dp),
+              strokeWidth = 2.dp,
+              color = palette.primaryActionText
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+          }
           Text(
-            text = "Find route",
+            text = if (state.isPlanning) "Finding route…" else "Find route",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             color = palette.primaryActionText
           )
@@ -928,7 +951,13 @@ private fun MinimalSearchInput(
   modifier: Modifier = Modifier
 ) {
   val palette = LocalWaylinePalette.current
-  Box(modifier = modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.CenterStart) {
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .heightIn(min = 38.dp)
+      .padding(vertical = 4.dp),
+    contentAlignment = Alignment.CenterStart
+  ) {
     if (value.isEmpty()) {
       Text(
         text = placeholder,

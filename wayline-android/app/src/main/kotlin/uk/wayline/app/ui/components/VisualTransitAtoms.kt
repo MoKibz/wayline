@@ -1,9 +1,22 @@
 package uk.wayline.app.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +29,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,13 +62,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.material3.ripple
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uk.wayline.app.domain.JourneyFare
@@ -74,6 +95,97 @@ import uk.wayline.app.ui.theme.TflBusRed
 
 fun Color.contrastingInk(): Color =
   if (luminance() > 0.48f) Color(0xFF111215) else Color.White
+
+/**
+ * Tactile spring-scale + Material ripple + subtle haptic confirmation for primary/important actions.
+ */
+fun Modifier.waylineTactileClick(
+  enabled: Boolean = true,
+  haptic: Boolean = true,
+  pressedScale: Float = 0.96f,
+  onClick: () -> Unit
+): Modifier = composed {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val haptics = LocalHapticFeedback.current
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed && enabled) pressedScale else 1f,
+    animationSpec = spring(
+      dampingRatio = 0.68f,
+      stiffness = Spring.StiffnessHigh
+    ),
+    label = "wayline_press_scale"
+  )
+
+  this
+    .graphicsLayer {
+      scaleX = scale
+      scaleY = scale
+    }
+    .clickable(
+      enabled = enabled,
+      interactionSource = interactionSource,
+      indication = ripple(),
+      onClick = {
+        if (haptic) {
+          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        onClick()
+      }
+    )
+}
+
+/**
+ * Smooth animated transit-line scanning bar displayed while calculating or recalculating a route.
+ */
+@Composable
+fun RouteFindingProgressStrip(
+  label: String = "Finding best route…",
+  modifier: Modifier = Modifier
+) {
+  val palette = LocalWaylinePalette.current
+  val infinite = rememberInfiniteTransition(label = "route_finding_pulse")
+  val sweep by infinite.animateFloat(
+    initialValue = -0.35f,
+    targetValue = 1.15f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1050, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "route_finding_sweep"
+  )
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .background(palette.gpsSurface)
+      .border(1.dp, LiveGpsBlue.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+      .padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+      color = LiveGpsBlue
+    )
+    Canvas(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(4.dp)
+        .clip(CircleShape)
+    ) {
+      drawRect(color = LiveGpsBlue.copy(alpha = 0.18f))
+      val barW = size.width * 0.36f
+      val startX = (sweep * size.width).coerceIn(-barW, size.width)
+      drawRect(
+        color = LiveGpsBlue,
+        topLeft = Offset(startX, 0f),
+        size = androidx.compose.ui.geometry.Size(barW, size.height)
+      )
+    }
+  }
+}
 
 @Composable
 fun LineColorPill(
@@ -116,22 +228,38 @@ fun LineColorPill(
 fun LondonStopDisc(
   letter: String,
   isClosed: Boolean = false,
+  minHeight: Dp = 24.dp,
   modifier: Modifier = Modifier
 ) {
+  val badgeText = TransitEngine.formatStopBadgeText(letter)
+  if (badgeText.isEmpty()) return
   val bg = if (isClosed) StatusClosed else TflBusRed
+  val isSingleChar = badgeText.length <= 1
+  val shape = if (isSingleChar) CircleShape else RoundedCornerShape(999.dp)
+  val sizingModifier = if (isSingleChar) {
+    Modifier.size(minHeight)
+  } else {
+    Modifier
+      .height(minHeight)
+      .widthIn(min = minHeight + 8.dp)
+  }
+
   Box(
     modifier = modifier
-      .size(24.dp)
-      .clip(CircleShape)
+      .then(sizingModifier)
+      .clip(shape)
       .background(bg)
-      .border(1.5.dp, Color.White, CircleShape),
+      .border(1.5.dp, Color.White, shape)
+      .padding(horizontal = if (isSingleChar) 0.dp else 7.dp),
     contentAlignment = Alignment.Center
   ) {
     Text(
-      text = letter.take(3).uppercase(),
+      text = badgeText,
       color = Color.White,
-      fontSize = 10.sp,
-      fontWeight = FontWeight.ExtraBold
+      fontSize = if (minHeight >= 30.dp) 11.sp else 10.sp,
+      fontWeight = FontWeight.ExtraBold,
+      maxLines = 1,
+      softWrap = false
     )
   }
 }
@@ -167,8 +295,13 @@ fun ProportionalJourneyBar(
 ) {
   val palette = LocalWaylinePalette.current
   val total = journey.legs.sumOf { it.durationMinutes.coerceAtLeast(2) }.coerceAtLeast(1)
+  val smoothProgress by animateFloatAsState(
+    targetValue = activeLegProgress.coerceIn(0f, 1f),
+    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    label = "journey_bar_progress"
+  )
 
-  Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -185,7 +318,7 @@ fun ProportionalJourneyBar(
         if (leg.mode == TransportMode.WALK) {
           val walkActiveColor = if (isCurrent || (activeLegIndex == null && idx == 0)) LiveGpsBlue else palette.subtle
           val dotColor = if (done) palette.mutedTrack else walkActiveColor
-          val prog = if (isCurrent) activeLegProgress.coerceIn(0f, 1f) else 0f
+          val prog = if (isCurrent) smoothProgress else 0f
           val mutedColor = palette.mutedTrack
 
           Canvas(
@@ -217,8 +350,8 @@ fun ProportionalJourneyBar(
             leg.isBlocked -> StatusClosed
             else -> Color(leg.colorHex)
           }
-          if (isCurrent && activeLegProgress > 0.04f) {
-            val clamped = activeLegProgress.coerceIn(0.05f, 0.95f)
+          if (isCurrent && smoothProgress > 0.04f) {
+            val clamped = smoothProgress.coerceIn(0.05f, 0.95f)
             Row(
               modifier = Modifier
                 .weight(weight)
@@ -252,8 +385,10 @@ fun ProportionalJourneyBar(
     }
 
     Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       journey.legs.forEachIndexed { idx, leg ->
@@ -352,6 +487,7 @@ fun ClosureDetourStrip(
     }
 
     Row(
+      modifier = Modifier.weight(1f, fill = false),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -359,7 +495,7 @@ fun ClosureDetourStrip(
         LondonStopDisc(letter = replacement.stopLetter, isClosed = false)
       }
       Text(
-        text = replacement.name,
+        text = TransitEngine.stripRedundantStopSuffix(replacement.name, replacement.stopLetter),
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
         color = palette.text,
         maxLines = 1,
@@ -509,8 +645,13 @@ fun VerticalTubeSpine(
   val palette = LocalWaylinePalette.current
   var expandedStopsLegId by remember { mutableStateOf<String?>(null) }
 
-  Column(modifier = modifier.fillMaxWidth()) {
+  Column(
+    modifier = modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(2.dp)
+  ) {
     legs.forEachIndexed { idx, leg ->
+      val prevLeg = legs.getOrNull(idx - 1)
+      val nextLeg = legs.getOrNull(idx + 1)
       val isDone = activeLegIndex != null && idx < activeLegIndex
       val isActive = activeLegIndex != null && idx == activeLegIndex
       val lineColor = when {
@@ -520,35 +661,71 @@ fun VerticalTubeSpine(
       }
       val stopsExpanded = expandedStopsLegId == leg.id
 
+      val mergedFromPrev = prevLeg != null && TransitEngine.isSameTransferStop(
+        legToName = prevLeg.toName,
+        legToStopLetter = prevLeg.toStopLetter,
+        nextFromName = leg.fromName,
+        nextFromStopLetter = leg.fromStopLetter
+      )
+      val hideBottomRow = nextLeg != null && TransitEngine.isSameTransferStop(
+        legToName = leg.toName,
+        legToStopLetter = leg.toStopLetter,
+        nextFromName = nextLeg.fromName,
+        nextFromStopLetter = nextLeg.fromStopLetter
+      )
+      val effectiveFromLetter = leg.fromStopLetter ?: if (mergedFromPrev) prevLeg.toStopLetter else null
+      val effectiveFromHealth = when {
+        leg.boardHealth != StopHealth.CLEAR -> leg.boardHealth
+        mergedFromPrev -> prevLeg.alightHealth
+        else -> StopHealth.CLEAR
+      }
+      val departClock = TransitEngine.formatClockTime(leg.departTime)
+      val arriveClock = TransitEngine.formatClockTime(leg.arriveTime)
+      val showBottomClock = !hideBottomRow ||
+        arriveClock != TransitEngine.formatClockTime(nextLeg.departTime)
+
       Row(
         modifier = Modifier
           .fillMaxWidth()
           .height(IntrinsicSize.Min)
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(12.dp))
           .background(if (isActive) palette.elevated else Color.Transparent)
-          .padding(horizontal = if (isActive) 8.dp else 0.dp, vertical = if (isActive) 6.dp else 0.dp),
+          .padding(
+            horizontal = if (isActive) 10.dp else 4.dp,
+            vertical = if (isActive) 8.dp else 4.dp
+          ),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         Column(
-          modifier = Modifier.width(42.dp),
+          modifier = Modifier
+            .width(44.dp)
+            .fillMaxHeight()
+            .padding(top = 1.dp, bottom = if (hideBottomRow) 6.dp else 10.dp),
           verticalArrangement = Arrangement.SpaceBetween
         ) {
           Text(
-            text = TransitEngine.formatClockTime(leg.departTime),
+            text = departClock,
             style = MaterialTheme.typography.labelSmall,
-            color = if (isDone) palette.mutedTrack else palette.subtle
+            color = if (isDone) palette.mutedTrack else palette.subtle,
+            maxLines = 1,
+            softWrap = false
           )
-          Spacer(modifier = Modifier.height(18.dp))
-          Text(
-            text = TransitEngine.formatClockTime(leg.arriveTime),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isDone) palette.mutedTrack else palette.subtle
-          )
+          if (showBottomClock) {
+            Text(
+              text = arriveClock,
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isDone) palette.mutedTrack else palette.subtle,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
         }
 
         Column(
           horizontalAlignment = Alignment.CenterHorizontally,
-          modifier = Modifier.fillMaxHeight()
+          modifier = Modifier
+            .fillMaxHeight()
+            .padding(top = 3.dp, bottom = if (hideBottomRow) 0.dp else 10.dp)
         ) {
           if (isDone) {
             Box(
@@ -580,34 +757,38 @@ fun VerticalTubeSpine(
               .weight(1f)
               .background(lineColor)
           )
-          Box(
-            modifier = Modifier
-              .size(10.dp)
-              .clip(CircleShape)
-              .background(lineColor)
-          )
+          if (!hideBottomRow) {
+            Box(
+              modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(lineColor)
+            )
+          }
         }
 
         Column(
           modifier = Modifier
             .weight(1f)
-            .padding(bottom = 14.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(bottom = if (hideBottomRow) 12.dp else 8.dp),
+          verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             Text(
-              text = leg.fromName,
+              text = TransitEngine.stripRedundantStopSuffix(leg.fromName, effectiveFromLetter),
               style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
               color = if (isDone) palette.subtle else palette.text,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f, fill = false)
             )
-            leg.fromStopLetter?.let { LondonStopDisc(letter = it, isClosed = leg.boardHealth == StopHealth.CLOSED) }
-            StopHealthGlyph(leg.boardHealth)
+            effectiveFromLetter?.let {
+              LondonStopDisc(letter = it, isClosed = effectiveFromHealth == StopHealth.CLOSED)
+            }
+            StopHealthGlyph(effectiveFromHealth)
           }
 
           val canExpand = leg.intermediateStops.isNotEmpty() || (leg.mode == TransportMode.WALK && leg.walkSteps.isNotEmpty())
@@ -775,19 +956,13 @@ fun VerticalTubeSpine(
             }
           }
 
-          val nextLeg = legs.getOrNull(idx + 1)
-          val sameAsNextStart = nextLeg != null &&
-            TransitEngine.shortenStationName(leg.toName).equals(
-              TransitEngine.shortenStationName(nextLeg.fromName),
-              ignoreCase = true
-            )
-          if (!sameAsNextStart || leg.toStopLetter != null) {
+          if (!hideBottomRow) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
               Text(
-                text = leg.toName,
+                text = TransitEngine.stripRedundantStopSuffix(leg.toName, leg.toStopLetter),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (isDone) palette.subtle else palette.text,
                 maxLines = 1,

@@ -12,8 +12,18 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -150,6 +160,7 @@ import uk.wayline.app.ui.components.LondonStopDisc
 import uk.wayline.app.ui.components.ModeColorDots
 import uk.wayline.app.ui.components.ProportionalJourneyBar
 import uk.wayline.app.ui.components.VerticalTubeSpine
+import uk.wayline.app.ui.components.waylineTactileClick
 import uk.wayline.app.ui.map.LondonMapCanvas
 import uk.wayline.app.ui.theme.LiveGpsBlue
 import uk.wayline.app.ui.theme.LocalWaylinePalette
@@ -236,16 +247,22 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
 
   val fallbackTopPx = with(density) { 88.dp.roundToPx() }
   val fallbackBottomPx = with(density) { 210.dp.roundToPx() }
-  val effectiveTopPadPx = (topHudHeightPx.takeIf { it > 0 } ?: fallbackTopPx) + with(density) { 18.dp.roundToPx() }
-  val effectiveBottomPadPx = (bottomDockHeightPx.takeIf { it > 0 } ?: fallbackBottomPx) + with(density) { 20.dp.roundToPx() }
+  val viewportHeightPx = with(density) { screenHeightDp.dp.roundToPx() }
+  val isCardExpandedTall =
+    (state.surface == DockSurface.PREVIEW && state.spineExpanded) ||
+      (state.surface == DockSurface.ACTIVE_TRIP && state.activeExpanded)
+  val effectiveTopPadPx = (topHudHeightPx.takeIf { it > 0 } ?: fallbackTopPx) + with(density) { 28.dp.roundToPx() }
+  val effectiveBottomPadPx = TransitEngine.capMapBottomPaddingPx(
+    dockHeightPx = bottomDockHeightPx.takeIf { it > 0 } ?: fallbackBottomPx,
+    viewportHeightPx = viewportHeightPx,
+    isCardExpandedTall = isCardExpandedTall,
+    extraPaddingPx = with(density) { 20.dp.roundToPx() }
+  )
 
   val bottomDockDp = with(density) {
     (bottomDockHeightPx.takeIf { it > 0 } ?: fallbackBottomPx).toDp()
   }
-  val isCardExpandedTall =
-    (state.surface == DockSurface.PREVIEW && state.spineExpanded) ||
-      (state.surface == DockSurface.ACTIVE_TRIP && state.activeExpanded)
-  val expandedDrawerMaxHeight = (screenHeightDp * 0.54f).coerceIn(280f, 520f).dp
+  val expandedDrawerMaxHeight = (screenHeightDp * 0.50f).coerceIn(260f, 480f).dp
   val modalSheetMaxHeight = (screenHeightDp * 0.80f).coerceIn(420f, 760f).dp
 
   Box(modifier = Modifier.fillMaxSize().background(palette.bg)) {
@@ -301,8 +318,15 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
         }
       }
 
-      // 3. RIGHT-EDGE VERTICAL MAP CONTROLS (hidden when bottom card expands tall so zero top collision!)
-      if (!isCardExpandedTall) {
+      // 3. RIGHT-EDGE VERTICAL MAP CONTROLS (smoothly fade/scale away when bottom card expands tall)
+      AnimatedVisibility(
+        visible = !isCardExpandedTall,
+        enter = if (state.reducedMotion) EnterTransition.None else fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+        exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+        modifier = Modifier
+          .align(Alignment.BottomEnd)
+          .padding(end = 14.dp, bottom = bottomDockDp + 8.dp)
+      ) {
         RightMapControlRail(
           is3D = state.is3D,
           followUser = state.followUser,
@@ -321,10 +345,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             } else {
               viewModel.recenterMap()
             }
-          },
-          modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = 14.dp, bottom = bottomDockDp + 6.dp)
+          }
         )
       }
     }
@@ -353,9 +374,45 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           if (state.reducedMotion) {
             EnterTransition.None togetherWith ExitTransition.None
           } else {
-            fadeIn() togetherWith fadeOut()
+            val forward = targetState.ordinal >= initialState.ordinal
+            val enterSlide = slideInVertically(
+              animationSpec = spring(
+                dampingRatio = 0.86f,
+                stiffness = Spring.StiffnessMediumLow
+              ),
+              initialOffsetY = { fullH -> if (forward) fullH / 8 else -fullH / 10 }
+            )
+            val exitSlide = slideOutVertically(
+              animationSpec = tween(170, easing = FastOutSlowInEasing),
+              targetOffsetY = { fullH -> if (forward) -fullH / 12 else fullH / 10 }
+            )
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+              enterSlide +
+              scaleIn(initialScale = 0.96f, animationSpec = tween(240, easing = FastOutSlowInEasing)))
+              .togetherWith(
+                fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                  exitSlide +
+                  scaleOut(targetScale = 0.97f, animationSpec = tween(150))
+              )
+              .using(
+                SizeTransform(
+                  clip = false,
+                  sizeAnimationSpec = { _, _ ->
+                    spring(
+                      dampingRatio = 0.86f,
+                      stiffness = Spring.StiffnessMediumLow
+                    )
+                  }
+                )
+              )
           }
         },
+        modifier = Modifier.animateContentSize(
+          animationSpec = spring(
+            dampingRatio = 0.86f,
+            stiffness = Spring.StiffnessMediumLow
+          )
+        ),
         label = "wayline_dock"
       ) { surface ->
         when (surface) {
@@ -427,6 +484,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           DockSurface.ARRIVED -> ArrivedMinimalCard(
             destinationName = state.recommended?.destination?.name ?: "Destination",
             minutes = state.completedMinutes ?: state.recommended?.durationMinutes ?: 1,
+            reducedMotion = state.reducedMotion,
             onSaveSlot = viewModel::saveDestinationToSlot,
             onDone = viewModel::backToIdle
           )
@@ -600,30 +658,60 @@ private fun TopMapHud(
   val palette = LocalWaylinePalette.current
   val trip = state.activeTrip
 
+  val hudMode = when {
+    trip != null -> 2
+    state.surface == DockSurface.PREVIEW && state.recommended != null -> 1
+    else -> 0
+  }
+
   Row(
     modifier = modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.SpaceBetween,
     verticalAlignment = Alignment.CenterVertically
   ) {
-    when {
-      trip != null -> {
+    AnimatedContent(
+      targetState = hudMode,
+      modifier = Modifier.weight(1f, fill = false),
+      transitionSpec = {
+        if (state.reducedMotion) {
+          EnterTransition.None togetherWith ExitTransition.None
+        } else {
+          (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+            scaleIn(initialScale = 0.95f, animationSpec = tween(200)))
+            .togetherWith(
+              fadeOut(tween(140)) + scaleOut(targetScale = 0.96f, animationSpec = tween(140))
+            )
+            .using(
+              SizeTransform(
+                clip = false,
+                sizeAnimationSpec = { _, _ ->
+                  spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+                }
+              )
+            )
+        }
+      },
+      label = "top_map_hud"
+    ) { mode ->
+      when (mode) {
+        2 -> if (trip != null) {
         val leg = trip.currentLeg
         Surface(
-          modifier = Modifier.weight(1f, fill = false),
+          modifier = Modifier.heightIn(min = 44.dp),
           shape = RoundedCornerShape(22.dp),
           color = palette.sheet,
           border = BorderStroke(1.dp, palette.hairline),
           shadowElevation = 10.dp
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             if (leg != null && leg.mode.isTransit) {
               LineColorPill(label = leg.lineLabel, mode = leg.mode, colorHex = leg.colorHex)
               Text(
-                text = leg.towards ?: leg.toName,
+                text = TransitEngine.shortenStationName(leg.towards ?: leg.toName),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.text,
                 maxLines = 1,
@@ -638,7 +726,7 @@ private fun TopMapHud(
                 modifier = Modifier.size(16.dp)
               )
               Text(
-                text = leg?.toName ?: trip.journey.destination.name,
+                text = TransitEngine.shortenStationName(leg?.toName ?: trip.journey.destination.name),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.text,
                 maxLines = 1,
@@ -694,12 +782,13 @@ private fun TopMapHud(
         }
       }
 
-      state.surface == DockSurface.PREVIEW && state.recommended != null -> {
+        1 -> if (state.recommended != null) {
         val j = state.recommended
         Surface(
           modifier = Modifier
-            .weight(1f, fill = false)
-            .clickable(onClick = onEditRoute),
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .waylineTactileClick(onClick = onEditRoute),
           shape = RoundedCornerShape(22.dp),
           color = palette.sheet,
           border = BorderStroke(1.dp, palette.hairline),
@@ -717,7 +806,7 @@ private fun TopMapHud(
                 .background(if (j.origin.isGps) LiveGpsBlue else palette.subtle)
             )
             Text(
-              text = "${j.origin.name.substringBefore(",")} → ${j.destination.name.substringBefore(",")}",
+              text = "${TransitEngine.shortenStationName(j.origin.name.substringBefore(","))} → ${TransitEngine.shortenStationName(j.destination.name.substringBefore(","))}",
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
               color = palette.text,
               maxLines = 1,
@@ -727,7 +816,7 @@ private fun TopMapHud(
         }
       }
 
-      else -> {
+        else -> {
         Row(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically
@@ -817,6 +906,7 @@ private fun TopMapHud(
         }
       }
     }
+    }
 
     Spacer(modifier = Modifier.width(10.dp))
 
@@ -848,7 +938,8 @@ private fun RightMapControlRail(
     Surface(
       modifier = Modifier
         .size(44.dp)
-        .clickable(onClick = onToggle3D)
+        .clip(CircleShape)
+        .waylineTactileClick(onClick = onToggle3D)
         .semantics { contentDescription = if (is3D) "Switch to 2D map" else "Switch to 3D map" },
       shape = CircleShape,
       color = palette.sheet,
@@ -911,7 +1002,8 @@ private fun RightMapControlRail(
     Surface(
       modifier = Modifier
         .size(44.dp)
-        .clickable(onClick = onRecenter)
+        .clip(CircleShape)
+        .waylineTactileClick(onClick = onRecenter)
         .semantics { contentDescription = "Follow my location" },
       shape = CircleShape,
       color = if (followUser && hasGps) palette.gpsSurface else palette.sheet,
@@ -940,7 +1032,8 @@ internal fun SolidCircleButton(
   Surface(
     modifier = Modifier
       .size(44.dp)
-      .clickable(onClick = onClick)
+      .clip(CircleShape)
+      .waylineTactileClick(onClick = onClick)
       .semantics { contentDescription = description },
     shape = CircleShape,
     color = palette.sheet,

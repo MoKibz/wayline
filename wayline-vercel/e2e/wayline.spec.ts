@@ -302,8 +302,56 @@ test.describe('Wayline Mobile E2E Flows', () => {
     await expect(page.getByRole('button', { name: /^Arrived$/i })).toBeVisible();
 
     await page.getByRole('button', { name: /^Arrived$/i }).click();
+    await expect(page.getByText(/Destination reached/i)).toBeVisible();
     await expect(page.getByText(/min trip/i)).toBeVisible();
     await page.getByRole('button', { name: /^Done$/i }).click();
     await expect(page.getByRole('button', { name: /Where to\?/i })).toBeVisible();
+  });
+
+  test('3. Narrow 360px Galaxy A13 viewport has zero header overflow and supports real slide-up/down sheet gesture', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await setupDeterministicWayline(page);
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /Where to\?/i }).click();
+    await page.getByRole('textbox', { name: 'Destination' }).fill('Oxford Circus');
+    await page.getByRole('button', { name: /Oxford Circus Underground Station/i }).click();
+
+    // Verify Replay button is completely inside the 360px viewport (zero right-edge clipping)
+    const replayBtn = page.getByRole('button', { name: /Replay route preview/i });
+    await expect(replayBtn).toBeVisible();
+    const replayBox = await replayBtn.boundingBox();
+    expect(replayBox).not.toBeNull();
+    expect((replayBox?.x ?? 999) + (replayBox?.width ?? 999)).toBeLessThanOrEqual(356);
+
+    // Slide UP on the grabber handle via real pointer drag to expand stops drawer
+    const handle = page.getByRole('separator', { name: /Slide up to expand route stops/i });
+    await expect(handle).toBeVisible();
+    const hBox = await handle.boundingBox();
+    expect(hBox).not.toBeNull();
+    const cx = (hBox?.x ?? 180) + (hBox?.width ?? 40) / 2;
+    const cy = (hBox?.y ?? 580) + (hBox?.height ?? 10) / 2;
+
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy - 190, { steps: 10 });
+    await page.mouse.up();
+
+    // Drawer must now be expanded ("Hide" button visible and stops rendered)
+    await expect(page.getByRole('button', { name: /^Hide$/i })).toBeVisible();
+
+    // Slide DOWN on the grabber handle to collapse stops drawer back down
+    const collapseHandle = page.getByRole('separator', { name: /Slide down to collapse route stops/i });
+    const cBox = await collapseHandle.boundingBox();
+    expect(cBox).not.toBeNull();
+    const cx2 = (cBox?.x ?? 180) + (cBox?.width ?? 40) / 2;
+    const cy2 = (cBox?.y ?? 260) + (cBox?.height ?? 10) / 2;
+
+    await page.mouse.move(cx2, cy2);
+    await page.mouse.down();
+    await page.mouse.move(cx2, cy2 + 210, { steps: 10 });
+    await page.mouse.up();
+
+    await expect(page.getByRole('button', { name: /^Stops$/i })).toBeVisible();
   });
 });

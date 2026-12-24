@@ -367,3 +367,135 @@ dialog::backdrop {
     transform: rotate(360deg);
   }
 }
+
+/* Tactile press feedback for important actions */
+.wl-tactile {
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    opacity 150ms ease,
+    box-shadow 180ms ease;
+}
+
+.wl-tactile:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Spatial morph transitions between dock states (Home -> Search -> Route -> Active -> Arrived) */
+@keyframes wl-dock-morph {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wl-hud-morph {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wl-step-morph {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes wl-arrival-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes wl-route-scan {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+@keyframes wl-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+.wl-dock-morph-in {
+  animation: wl-dock-morph 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wl-hud-morph-in {
+  animation: wl-hud-morph 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wl-step-morph-in {
+  animation: wl-step-morph 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wl-arrival-pop {
+  animation: wl-arrival-pop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wl-shimmer-bar {
+  animation: wl-route-scan 1.05s linear infinite;
+}
+
+.wl-spin-once {
+  animation: wl-spin-once 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wl-dock-morph-in,
+  .wl-hud-morph-in,
+  .wl-step-morph-in,
+  .wl-arrival-pop,
+  .wl-shimmer-bar,
+  .wl-spin-once {
+    animation: none !important;
+  }
+  .wl-tactile:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .wl-dock-morph-in,
+[data-reduced-motion="true"] .wl-hud-morph-in,
+[data-reduced-motion="true"] .wl-step-morph-in,
+[data-reduced-motion="true"] .wl-arrival-pop,
+[data-reduced-motion="true"] .wl-shimmer-bar,
+[data-reduced-motion="true"] .wl-spin-once {
+  animation: none !important;
+}
+
+[data-reduced-motion="true"] .wl-tactile:active:not(:disabled) {
+  transform: none !important;
+}

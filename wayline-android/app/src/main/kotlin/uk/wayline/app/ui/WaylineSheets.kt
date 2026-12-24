@@ -203,20 +203,24 @@ internal fun AlternativesSheet(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Row(
+              modifier = Modifier.weight(1f),
               verticalAlignment = Alignment.Bottom,
               horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
               Text(
                 text = "${alt.durationMinutes} min",
                 style = MaterialTheme.typography.headlineSmall,
-                color = palette.text
+                color = palette.text,
+                maxLines = 1
               )
               Text(
                 text = "· ${TransitEngine.formatClockTime(alt.arriveTime)}",
                 style = MaterialTheme.typography.labelMedium,
-                color = palette.subtle
+                color = palette.subtle,
+                maxLines = 1
               )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -225,7 +229,8 @@ internal fun AlternativesSheet(
               Text(
                 text = alt.deltaLabel.ifBlank { alt.tag },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.text
+                color = palette.text,
+                maxLines = 1
               )
             }
           }
@@ -998,15 +1003,16 @@ internal fun StopBoardSheet(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Row(
+          modifier = Modifier.weight(1f),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          board.stopLetter?.let { LondonStopDisc(letter = it, isClosed = isClosed, modifier = Modifier.size(30.dp)) }
+          board.stopLetter?.let { LondonStopDisc(letter = it, isClosed = isClosed, minHeight = 30.dp) }
           Row(
             modifier = Modifier
               .clip(CircleShape)
               .background(pillBg)
-              .padding(horizontal = 10.dp, vertical = 5.dp),
+              .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
           ) {
@@ -1024,18 +1030,22 @@ internal fun StopBoardSheet(
             Text(
               text = board.statusLabel,
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-              color = pillFg
+              color = pillFg,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
         }
 
+        Spacer(modifier = Modifier.width(8.dp))
+
         Row(
           modifier = Modifier
-            .height(38.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(palette.primaryActionBg)
             .clickable { onRouteHere(board) }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -1094,11 +1104,11 @@ internal fun StopBoardSheet(
               val sel = lineFilter == key
               Box(
                 modifier = Modifier
-                  .height(32.dp)
-                  .clip(RoundedCornerShape(9.dp))
+                  .height(36.dp)
+                  .clip(RoundedCornerShape(10.dp))
                   .background(if (sel) palette.primaryActionBg else palette.elevated)
                   .clickable { lineFilter = key }
-                  .padding(horizontal = 11.dp),
+                  .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
               ) {
                 Text(

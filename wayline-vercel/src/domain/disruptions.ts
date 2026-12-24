@@ -51,6 +51,94 @@ export function shortenStationName(raw?: string | null): string {
     .trim();
 }
 
+const STOP_PREFIX_RE = /^Stop\s+/i;
+const TRAILING_STOP_SUFFIX_RE = /\s*(?:\(\s*Stop\s+([^)]+)\s*\)|,\s*Stop\s+([^,]+))\s*$/i;
+
+export function formatStopBadgeText(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(STOP_PREFIX_RE, '')
+    .replace(/->/g, '→')
+    .replace(/<-/g, '←')
+    .trim()
+    .toUpperCase()
+    .slice(0, 5);
+}
+
+export function stripRedundantStopSuffix(
+  stopName: string,
+  stopLetter?: string | null
+): string {
+  const trimmed = stopName.trim();
+  const badge = formatStopBadgeText(stopLetter);
+  if (!badge) return trimmed;
+  const match = TRAILING_STOP_SUFFIX_RE.exec(trimmed);
+  if (!match) return trimmed;
+  const token = match[1] || match[2] || '';
+  if (formatStopBadgeText(token) === badge) {
+    return trimmed.slice(0, match.index).trim();
+  }
+  return trimmed;
+}
+
+export function isSameTransferStop(
+  legToName: string,
+  legToStopLetter: string | null | undefined,
+  nextFromName: string,
+  nextFromStopLetter: string | null | undefined
+): boolean {
+  const normTo = shortenStationName(legToName).trim().toLowerCase();
+  const normFrom = shortenStationName(nextFromName).trim().toLowerCase();
+  const badgeTo = formatStopBadgeText(legToStopLetter);
+  const badgeFrom = formatStopBadgeText(nextFromStopLetter);
+  if (badgeTo && badgeFrom && badgeTo !== badgeFrom) {
+    return false;
+  }
+  if (normTo === normFrom) {
+    return true;
+  }
+  if (badgeTo && badgeTo === badgeFrom) {
+    return (
+      stripRedundantStopSuffix(normTo, badgeTo).toLowerCase() ===
+      stripRedundantStopSuffix(normFrom, badgeFrom).toLowerCase()
+    );
+  }
+  return false;
+}
+
+/**
+ * Resolves target state (expanded vs collapsed) after a live vertical slide gesture.
+ * Negative velocity = sliding upward (expand); positive velocity = sliding downward (collapse).
+ */
+export function resolveSheetSnapExpanded(
+  wasExpanded: boolean,
+  currentHeightPx: number,
+  maxHeightPx: number,
+  velocityPxPerSec: number
+): boolean {
+  if (maxHeightPx <= 0) return wasExpanded;
+  if (velocityPxPerSec <= -450) return true;
+  if (velocityPxPerSec >= 450) return false;
+  const fraction = Math.max(0, Math.min(1, currentHeightPx / maxHeightPx));
+  return wasExpanded ? fraction > 0.72 : fraction >= 0.25;
+}
+
+/**
+ * Caps map bottom padding when the sheet expands tall so route markers never collide with the Top HUD.
+ */
+export function capMapBottomPaddingPx(
+  dockHeightPx: number,
+  viewportHeightPx: number,
+  isCardExpandedTall: boolean,
+  extraPaddingPx: number
+): number {
+  const raw = Math.max(0, dockHeightPx + extraPaddingPx);
+  if (viewportHeightPx <= 0) return raw;
+  const maxFraction = isCardExpandedTall ? 0.46 : 0.55;
+  return Math.min(raw, Math.round(viewportHeightPx * maxFraction));
+}
+
 export function formatStopDisplayName(stop?: Partial<Stop> | null): string {
   if (!stop) return 'Stop';
   const rawName = (stop.commonName || stop.name || 'Stop')

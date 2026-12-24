@@ -20,7 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import { LINE_COLOURS, MODE_COLOURS } from '@/domain/constants';
-import { shortenStationName } from '@/domain/disruptions';
+import {
+  formatStopBadgeText,
+  isSameTransferStop,
+  stripRedundantStopSuffix,
+} from '@/domain/disruptions';
 import { formatDistanceMetres } from '@/domain/geo';
 import type {
   Journey,
@@ -89,15 +93,46 @@ export function LondonStopDisc({
   isClosed?: boolean;
   size?: 'sm' | 'md';
 }) {
-  const dims = size === 'md' ? 'h-8 w-8 text-xs' : 'h-6 w-6 text-[10px]';
+  const badgeText = formatStopBadgeText(letter);
+  if (!badgeText) return null;
+  const isSingleChar = badgeText.length <= 1;
+  const dims = isSingleChar
+    ? size === 'md'
+      ? 'h-8 w-8 text-xs'
+      : 'h-6 w-6 text-[10px]'
+    : size === 'md'
+      ? 'h-8 min-w-[2.25rem] px-2 text-xs'
+      : 'h-6 min-w-[1.75rem] px-1.5 text-[10px]';
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-full border-[1.5px] border-white font-extrabold uppercase text-white ${dims}`}
+      className={`inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border-[1.5px] border-white font-extrabold uppercase leading-none text-white ${dims}`}
       style={{ backgroundColor: isClosed ? '#dc2626' : '#e1251b' }}
-      aria-label={`Stop ${letter}`}
+      aria-label={`Stop ${badgeText}`}
     >
-      {letter.slice(0, 3)}
+      {badgeText}
     </span>
+  );
+}
+
+/**
+ * Smooth animated transit-line scanning progress bar displayed while calculating a route.
+ */
+export function RouteFindingProgressStrip({
+  label = 'Finding best London route…',
+}: {
+  label?: string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-col gap-2 rounded-2xl border border-[#0ea5e9]/30 bg-[var(--wl-gps-surface)] px-3 py-2.5"
+    >
+      <span className="text-xs font-bold text-[#0ea5e9]">{label}</span>
+      <div className="relative h-1 w-full overflow-hidden rounded-full bg-[#0ea5e9]/20">
+        <div className="wl-shimmer-bar absolute inset-y-0 left-0 w-1/3 rounded-full bg-[#0ea5e9]" />
+      </div>
+    </div>
   );
 }
 
@@ -266,11 +301,11 @@ export function ProportionalJourneyBar({
               >
                 <div
                   style={{ width: `${donePct}%`, backgroundColor: 'var(--wl-muted-track)' }}
-                  className="h-full"
+                  className="h-full transition-[width] duration-300 ease-out"
                 />
                 <div
                   style={{ width: `${100 - donePct}%`, backgroundColor: segColour }}
-                  className="h-full"
+                  className="h-full transition-[width] duration-300 ease-out"
                 />
               </div>
             );
@@ -355,7 +390,7 @@ export function ClosureDetourStrip({
       <div className="flex min-w-0 items-center gap-1.5">
         {replacement.stopLetter && <LondonStopDisc letter={replacement.stopLetter} />}
         <span className="truncate text-xs font-semibold text-[var(--wl-text)]">
-          {replacement.name}
+          {stripRedundantStopSuffix(replacement.name, replacement.stopLetter)}
         </span>
       </div>
     </div>
@@ -399,8 +434,10 @@ export function VerticalTubeSpine({
   const [expandedLegId, setExpandedLegId] = useState<string | null>(null);
 
   return (
-    <div className="flex w-full flex-col gap-1">
+    <div className="flex w-full flex-col gap-0.5">
       {legs.map((leg, idx) => {
+        const prevLeg = legs[idx - 1];
+        const nextLeg = legs[idx + 1];
         const isDone = activeLegIndex !== null && idx < activeLegIndex;
         const isActive = activeLegIndex !== null && idx === activeLegIndex;
         const lineColour = isDone
@@ -410,25 +447,53 @@ export function VerticalTubeSpine({
             : leg.lineColour || MODE_COLOURS[leg.mode] || '#0ea5e9';
         const stopsOpen = expandedLegId === leg.id;
 
+        const mergedFromPrev = Boolean(
+          prevLeg &&
+            isSameTransferStop(
+              prevLeg.endLocation.name,
+              prevLeg.alightingStop?.stopLetter,
+              leg.startLocation.name,
+              leg.boardingStop?.stopLetter
+            )
+        );
+        const hideBottomRow = Boolean(
+          nextLeg &&
+            isSameTransferStop(
+              leg.endLocation.name,
+              leg.alightingStop?.stopLetter,
+              nextLeg.startLocation.name,
+              nextLeg.boardingStop?.stopLetter
+            )
+        );
+        const effectiveFromLetter =
+          leg.boardingStop?.stopLetter || (mergedFromPrev ? prevLeg?.alightingStop?.stopLetter : undefined);
+        const effectiveFromHealth =
+          leg.boardingStopStatus?.category &&
+          leg.boardingStopStatus.category !== 'no_reported_disruption'
+            ? leg.boardingStopStatus.category
+            : mergedFromPrev
+              ? prevLeg?.alightingStopStatus?.category
+              : undefined;
+        const departClock = formatLondonTime(leg.departureTime);
+        const arriveClock = formatLondonTime(leg.arrivalTime);
+        const showBottomClock =
+          !hideBottomRow || arriveClock !== formatLondonTime(nextLeg?.departureTime);
+
         return (
           <div
             key={leg.id}
             className={`flex gap-3 rounded-xl transition-colors ${
-              isActive ? 'bg-[var(--wl-surface-subtle)] px-2.5 py-2' : 'py-1'
+              isActive ? 'bg-[var(--wl-surface-subtle)] px-2.5 py-2' : 'px-1 py-1'
             }`}
           >
-            {/* Departure & arrival clock column */}
-            <div className="flex w-10 shrink-0 flex-col justify-between text-[11px] font-medium tabular-nums">
-              <span className="text-[var(--wl-muted)]">
-                {formatLondonTime(leg.departureTime)}
-              </span>
-              <span className="text-[var(--wl-muted)]">
-                {formatLondonTime(leg.arrivalTime)}
-              </span>
+            {/* Departure & arrival clock column (44px wide, nowrap, never clipped) */}
+            <div className="flex w-11 shrink-0 flex-col justify-between whitespace-nowrap pb-1 text-[11px] font-medium tabular-nums">
+              <span className="text-[var(--wl-muted)]">{departClock}</span>
+              {showBottomClock && <span className="text-[var(--wl-muted)]">{arriveClock}</span>}
             </div>
 
             {/* Vertical spine + roundel dots */}
-            <div className="flex flex-col items-center py-0.5">
+            <div className="flex flex-col items-center pt-1">
               {isDone ? (
                 <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#16a34a] text-white">
                   <Check className="h-2.5 w-2.5" aria-hidden="true" />
@@ -447,29 +512,31 @@ export function VerticalTubeSpine({
                   minHeight: '28px',
                 }}
               />
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: lineColour }}
-              />
+              {!hideBottomRow && (
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: lineColour }}
+                />
+              )}
             </div>
 
             {/* Stop names, stop-letter discs, service pill & collapsible intermediate stops */}
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5 pb-1">
+            <div className={`flex min-w-0 flex-1 flex-col gap-1.5 ${hideBottomRow ? 'pb-2.5' : 'pb-1'}`}>
               <div className="flex items-center gap-1.5">
                 <span
                   className={`truncate text-sm font-semibold ${
                     isDone ? 'text-[var(--wl-muted)]' : 'text-[var(--wl-text)]'
                   }`}
                 >
-                  {leg.startLocation.name}
+                  {stripRedundantStopSuffix(leg.startLocation.name, effectiveFromLetter)}
                 </span>
-                {leg.boardingStop?.stopLetter && (
+                {effectiveFromLetter && (
                   <LondonStopDisc
-                    letter={leg.boardingStop.stopLetter}
-                    isClosed={leg.boardingStopStatus?.category === 'reported_closure'}
+                    letter={effectiveFromLetter}
+                    isClosed={effectiveFromHealth === 'reported_closure'}
                   />
                 )}
-                <StopHealthGlyph category={leg.boardingStopStatus?.category} />
+                <StopHealthGlyph category={effectiveFromHealth} />
               </div>
 
               {leg.mode === 'walking' ? (
@@ -612,34 +679,24 @@ export function VerticalTubeSpine({
                 </ul>
               )}
 
-              {(() => {
-                const nextLeg = legs[idx + 1];
-                const sameAsNextStart =
-                  Boolean(nextLeg) &&
-                  shortenStationName(leg.endLocation.name).toLowerCase() ===
-                    shortenStationName(nextLeg.startLocation.name).toLowerCase();
-                if (sameAsNextStart && !leg.alightingStop?.stopLetter) {
-                  return null;
-                }
-                return (
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`truncate text-sm ${
-                        isDone ? 'text-[var(--wl-muted)]' : 'text-[var(--wl-text)]'
-                      }`}
-                    >
-                      {leg.endLocation.name}
-                    </span>
-                    {leg.alightingStop?.stopLetter && (
-                      <LondonStopDisc
-                        letter={leg.alightingStop.stopLetter}
-                        isClosed={leg.alightingStopStatus?.category === 'reported_closure'}
-                      />
-                    )}
-                    <StopHealthGlyph category={leg.alightingStopStatus?.category} />
-                  </div>
-                );
-              })()}
+              {!hideBottomRow && (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`truncate text-sm ${
+                      isDone ? 'text-[var(--wl-muted)]' : 'text-[var(--wl-text)]'
+                    }`}
+                  >
+                    {stripRedundantStopSuffix(leg.endLocation.name, leg.alightingStop?.stopLetter)}
+                  </span>
+                  {leg.alightingStop?.stopLetter && (
+                    <LondonStopDisc
+                      letter={leg.alightingStop.stopLetter}
+                      isClosed={leg.alightingStopStatus?.category === 'reported_closure'}
+                    />
+                  )}
+                  <StopHealthGlyph category={leg.alightingStopStatus?.category} />
+                </div>
+              )}
             </div>
           </div>
         );

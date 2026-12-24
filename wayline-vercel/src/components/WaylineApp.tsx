@@ -34,7 +34,12 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_LONDON_CENTER } from '@/domain/constants';
-import { shortenStationName } from '@/domain/disruptions';
+import {
+  capMapBottomPaddingPx,
+  resolveSheetSnapExpanded,
+  shortenStationName,
+  stripRedundantStopSuffix,
+} from '@/domain/disruptions';
 import { formatDistanceMetres, haversineMetres } from '@/domain/geo';
 import { isRailMode, resolveActiveVehiclePose } from '@/domain/navigation-3d';
 import { resolveReplanOrigin } from '@/domain/rerouting';
@@ -58,6 +63,7 @@ import {
   LondonStopDisc,
   ModeColorDots,
   ProportionalJourneyBar,
+  RouteFindingProgressStrip,
   VerticalTubeSpine,
 } from '@/components/common/VisualTransitAtoms';
 import {
@@ -211,9 +217,42 @@ function WaylineWorkspace() {
   const bottomDockRef = useRef<HTMLDivElement>(null);
   const destInputRef = useRef<HTMLInputElement>(null);
   const inFlightPlanKeyRef = useRef<string | null>(null);
-  const dragStartYRef = useRef<number | null>(null);
+  const previewDrawerRef = useRef<HTMLDivElement>(null);
+  const activeDrawerRef = useRef<HTMLDivElement>(null);
+  const sheetDragRef = useRef<{
+    active: boolean;
+    kind: 'preview' | 'active';
+    wasExpanded: boolean;
+    startY: number;
+    startHeight: number;
+    currentHeight: number;
+    lastY: number;
+    lastTime: number;
+    velocityPxPerSec: number;
+    maxHeight: number;
+  } | null>(null);
+  const [dragState, setDragState] = useState<{
+    kind: 'preview' | 'active';
+    heightPx: number;
+  } | null>(null);
+  const [viewportHeight, setViewportHeight] = useState(800);
+  const [noticeExpanded, setNoticeExpanded] = useState(false);
+  const [replaySpinning, setReplaySpinning] = useState(false);
+  const [stepConfirmedFlash, setStepConfirmedFlash] = useState(false);
   const [topHudHeight, setTopHudHeight] = useState(76);
   const [bottomDockHeight, setBottomDockHeight] = useState(190);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncVp = () => setViewportHeight(window.innerHeight || 800);
+    syncVp();
+    window.addEventListener('resize', syncVp);
+    return () => window.removeEventListener('resize', syncVp);
+  }, []);
+
+  useEffect(() => {
+    setNoticeExpanded(false);
+  }, [recommendedJourney?.id]);
 
   // Hydrate persisted state, OS preferences, online status & PWA SW
   useEffect(() => {
@@ -767,24 +806,125 @@ function WaylineWorkspace() {
     return curRem + after;
   }, [activeSession]);
 
-  const handleDragStart = (e: React.PointerEvent) => {
-    dragStartYRef.current = e.clientY;
-  };
-  const handleDragEnd = (
-    e: React.PointerEvent,
-    setter: (expanded: boolean) => void
-  ) => {
-    if (dragStartYRef.current === null) return;
-    const delta = e.clientY - dragStartYRef.current;
-    dragStartYRef.current = null;
-    if (delta < -26) setter(true);
-    else if (delta > 26) setter(false);
-  };
+  const triggerHaptic = useCallback(() => {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(12);
+      } catch {
+        // Ignore on unsupported platforms
+      }
+    }
+  }, []);
+
+  const maxSheetDrawerPx = Math.max(240, Math.min(480, Math.round(viewportHeight * 0.5)));
+
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleSheetPointerDown = useCallback(
+    (
+      e: React.PointerEvent<HTMLDivElement>,
+      kind: 'preview' | 'active',
+      isExpanded: boolean,
+      setter: (expanded: boolean) => void
+    ) => {
+      if ((e.target as HTMLElement | null)?.closest('button, a, input, select, textarea')) {
+        return;
+      }
+      dragCleanupRef.current?.();
+      const drawerEl = kind === 'preview' ? previewDrawerRef.current : activeDrawerRef.current;
+      const measured = drawerEl ? Math.min(maxSheetDrawerPx, drawerEl.scrollHeight) : maxSheetDrawerPx;
+      const effectiveMax = isExpanded && measured > 60 ? measured : maxSheetDrawerPx;
+      const startHeight = isExpanded ? effectiveMax : 0;
+      const drag = {
+        active: false,
+        kind,
+        wasExpanded: isExpanded,
+        startY: e.clientY,
+        startHeight,
+        currentHeight: startHeight,
+        lastY: e.clientY,
+        lastTime: performance.now(),
+        velocityPxPerSec: 0,
+        maxHeight: effectiveMax,
+      };
+      sheetDragRef.current = drag;
+
+      const onMove = (ev: PointerEvent) => {
+        const cur = sheetDragRef.current;
+        if (!cur) return;
+        const dyFromStart = ev.clientY - cur.startY;
+        if (!cur.active) {
+          if (Math.abs(dyFromStart) < 6) return;
+          cur.active = true;
+        }
+        const now = performance.now();
+        const dt = Math.max(8, now - cur.lastTime);
+        const stepDy = ev.clientY - cur.lastY;
+        if (Math.abs(stepDy) > 0.5) {
+          cur.velocityPxPerSec = (stepDy / dt) * 1000;
+          cur.lastY = ev.clientY;
+          cur.lastTime = now;
+        }
+        const nextHeight = Math.max(
+          0,
+          Math.min(maxSheetDrawerPx, cur.startHeight - dyFromStart)
+        );
+        cur.currentHeight = nextHeight;
+        setDragState({ kind: cur.kind, heightPx: nextHeight });
+      };
+
+      const finish = () => {
+        cleanup();
+        const cur = sheetDragRef.current;
+        sheetDragRef.current = null;
+        if (!cur || !cur.active) {
+          setDragState(null);
+          return;
+        }
+        const nextExpanded = resolveSheetSnapExpanded(
+          cur.wasExpanded,
+          cur.currentHeight,
+          cur.maxHeight,
+          cur.velocityPxPerSec
+        );
+        setDragState(null);
+        if (nextExpanded !== cur.wasExpanded) {
+          triggerHaptic();
+        }
+        setter(nextExpanded);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+    },
+    [maxSheetDrawerPx, triggerHaptic]
+  );
 
   const liveArrivals = arrivalsQuery.data?.arrivals ?? [];
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[var(--wl-bg)] text-[var(--wl-text)]">
+    <div
+      data-reduced-motion={reducedMotion ? 'true' : 'false'}
+      className="relative h-[100dvh] w-full overflow-hidden bg-[var(--wl-bg)] text-[var(--wl-text)]"
+    >
       <a href="#main-dock" className="visually-hidden wl-skip-link">
         Skip to navigation controls
       </a>
@@ -808,8 +948,13 @@ function WaylineWorkspace() {
           replayTick={replayTick}
           zoomStepTick={zoomStepTick}
           zoomStepDelta={zoomStepDelta}
-          topPaddingPx={topHudHeight + 18}
-          bottomPaddingPx={bottomDockHeight + 22}
+          topPaddingPx={topHudHeight + 28}
+          bottomPaddingPx={capMapBottomPaddingPx(
+            bottomDockHeight,
+            viewportHeight,
+            isCardExpandedTall,
+            22
+          )}
           onUserDrag={() => setFollowUser(false)}
           onSelectStop={openStopBoard}
         />
@@ -823,7 +968,10 @@ function WaylineWorkspace() {
         >
           <div className="flex items-center justify-between gap-2.5">
             {activeSession?.isActive ? (
-              <div className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface)] px-3 py-2 shadow-lg">
+              <div
+                key="hud-active"
+                className="wl-hud-morph-in pointer-events-auto flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface)] px-3.5 py-2 shadow-lg"
+              >
                 {activeLeg && activeLeg.mode !== 'walking' ? (
                   <>
                     <LineColorPill
@@ -863,9 +1011,10 @@ function WaylineWorkspace() {
               </div>
             ) : screen === 'recommended' && recommendedJourney ? (
               <button
+                key="hud-preview"
                 type="button"
                 onClick={() => openSearchSurface(null)}
-                className="pointer-events-auto flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface)] px-3.5 py-2 text-left shadow-lg transition-colors hover:bg-[var(--wl-surface-subtle)]"
+                className="wl-hud-morph-in wl-tactile pointer-events-auto flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-[var(--wl-border)] bg-[var(--wl-surface)] px-3.5 py-2 text-left shadow-lg hover:bg-[var(--wl-surface-subtle)]"
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
@@ -875,12 +1024,12 @@ function WaylineWorkspace() {
                   }}
                 />
                 <span className="truncate text-xs font-semibold text-[var(--wl-text)]">
-                  {recommendedJourney.origin.name.split(',')[0]} →{' '}
-                  {recommendedJourney.destination.name.split(',')[0]}
+                  {shortenStationName(recommendedJourney.origin.name.split(',')[0])} →{' '}
+                  {shortenStationName(recommendedJourney.destination.name.split(',')[0])}
                 </span>
               </button>
             ) : (
-              <div className="pointer-events-auto flex items-center gap-2">
+              <div key="hud-idle" className="wl-hud-morph-in pointer-events-auto flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setOverlay('status')}
@@ -1027,13 +1176,17 @@ function WaylineWorkspace() {
           {/* STATE 1: IDLE DOCK */}
           {screen === 'home' && (
             <section
+              key="dock-home"
               aria-label="Plan a journey"
-              className="flex flex-col gap-2.5 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-3.5 shadow-2xl"
+              className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4 shadow-2xl"
             >
               <button
                 type="button"
-                onClick={() => openSearchSurface(null)}
-                className="flex h-[52px] w-full items-center justify-between gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] px-4 text-left transition-colors hover:bg-[var(--wl-surface-elevated)]"
+                onClick={() => {
+                  triggerHaptic();
+                  openSearchSurface(null);
+                }}
+                className="wl-tactile flex h-[52px] w-full items-center justify-between gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] px-4 text-left hover:bg-[var(--wl-surface-elevated)]"
               >
                 <span className="flex items-center gap-2.5">
                   <Search className="h-5 w-5 text-[var(--wl-muted)]" aria-hidden="true" />
@@ -1052,6 +1205,8 @@ function WaylineWorkspace() {
                   )
                 )}
               </button>
+
+              {isPlanning && <RouteFindingProgressStrip label="Finding best London route…" />}
 
               <div className="wl-no-scrollbar flex items-center gap-2 overflow-x-auto">
                 <button
@@ -1104,8 +1259,9 @@ function WaylineWorkspace() {
           {/* STATE 2: DESTINATION-FIRST SOLID SEARCH PANEL */}
           {screen === 'search' && (
             <section
+              key="dock-search"
               aria-label="Destination search"
-              className="flex flex-col gap-2.5 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-3.5 shadow-2xl"
+              className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4 shadow-2xl"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1370,6 +1526,10 @@ function WaylineWorkspace() {
                 </div>
               )}
 
+              {isPlanning && (
+                <RouteFindingProgressStrip label="Calculating route & checking stops…" />
+              )}
+
               {planError && (
                 <div
                   role="alert"
@@ -1431,14 +1591,18 @@ function WaylineWorkspace() {
                     <button
                       type="button"
                       disabled={isPlanning}
-                      onClick={() => void executePlan()}
-                      className="flex h-12 w-full items-center justify-center rounded-2xl font-display text-sm font-bold shadow-sm transition-opacity hover:opacity-95 disabled:opacity-60"
+                      onClick={() => {
+                        triggerHaptic();
+                        void executePlan();
+                      }}
+                      className="wl-tactile flex h-12 w-full items-center justify-center gap-2 rounded-2xl font-display text-sm font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
                       style={{
                         backgroundColor: 'var(--wl-action-bg)',
                         color: 'var(--wl-action-text)',
                       }}
                     >
-                      {isPlanning ? 'Finding route…' : 'Find route'}
+                      {isPlanning && <Loader2 className="wl-spin h-4 w-4" aria-hidden="true" />}
+                      <span>{isPlanning ? 'Finding route…' : 'Find route'}</span>
                     </button>
                   );
                 }
@@ -1447,185 +1611,293 @@ function WaylineWorkspace() {
             </section>
           )}
 
-          {/* STATE 3: FULLY EXPANDABLE ROUTE PREVIEW DOCK */}
-          {screen === 'recommended' && recommendedJourney && (
-            <section
-              aria-label="Recommended route"
-              className="flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] px-4 pb-4 pt-2 shadow-2xl"
-            >
-              {/* Drag / tap handle */}
-              <button
-                type="button"
-                onClick={() => setPreviewExpanded(!previewExpanded)}
-                onPointerDown={handleDragStart}
-                onPointerUp={(e) => handleDragEnd(e, setPreviewExpanded)}
-                aria-label={previewExpanded ? 'Collapse stops' : 'Expand full stops'}
-                className="flex h-6 w-full items-center justify-center"
+          {/* STATE 3: FULLY SLIDEABLE ROUTE PREVIEW DOCK */}
+          {screen === 'recommended' && recommendedJourney && (() => {
+            const isDraggingPreview = dragState?.kind === 'preview';
+            const previewDrawerMaxH = isDraggingPreview
+              ? dragState.heightPx
+              : previewExpanded
+                ? maxSheetDrawerPx
+                : 0;
+            const summaryChipText = `${
+              recommendedJourney.changesCount === 0
+                ? 'Direct'
+                : `${recommendedJourney.changesCount} ${
+                    recommendedJourney.changesCount === 1 ? 'change' : 'changes'
+                  }`
+            }${
+              recommendedJourney.walkingDurationMinutes > 0
+                ? ` · ${recommendedJourney.walkingDurationMinutes}m walk`
+                : ''
+            }`;
+
+            return (
+              <section
+                key="dock-recommended"
+                aria-label="Recommended route"
+                className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] px-4 pb-4 pt-2 shadow-2xl"
               >
-                <span className="h-1 w-10 rounded-full bg-[var(--wl-border)]" />
-              </button>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openSearchSurface(null)}
-                    aria-label="Edit route"
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                {/* Live vertical slide zone: grabber pill + clean 2-tier header */}
+                <div
+                  onPointerDown={(e) =>
+                    handleSheetPointerDown(e, 'preview', previewExpanded, setPreviewExpanded)
+                  }
+                  className="flex touch-none select-none flex-col gap-3 cursor-grab active:cursor-grabbing"
+                >
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label={
+                      previewExpanded
+                        ? 'Slide down to collapse route stops'
+                        : 'Slide up to expand route stops'
+                    }
+                    className="flex h-5 w-full items-center justify-center"
                   >
-                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <div className="flex items-baseline gap-1 whitespace-nowrap">
-                    <span className="font-display text-3xl font-extrabold leading-none text-[var(--wl-text)]">
-                      {recommendedJourney.estimatedDurationMinutes}
-                    </span>
-                    <span className="text-sm font-semibold text-[var(--wl-muted)]">min</span>
+                    <span
+                      className={`h-1 rounded-full transition-all duration-150 ${
+                        isDraggingPreview
+                          ? 'w-14 bg-[#0ea5e9]'
+                          : 'w-10 bg-[var(--wl-border)]'
+                      }`}
+                    />
                   </div>
-                  <span className="whitespace-nowrap pb-0.5 text-sm font-medium text-[var(--wl-muted)]">
-                    · {formatLondonTime(recommendedJourney.estimatedArrivalTime)}
-                  </span>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {preferences.departureMode !== 'now' && (
+                  {/* Tier 1: Back + Duration & ETA + Replay (never overflows!) */}
+                  <div className="flex items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={() => {
-                        setShowSchedulePicker(true);
+                        triggerHaptic();
                         openSearchSurface(null);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--wl-gps-surface)] px-2 py-1 text-[11px] font-bold text-[#0ea5e9]"
+                      aria-label="Edit route"
+                      className="wl-tactile inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
                     >
-                      <Clock className="h-3 w-3" aria-hidden="true" />
-                      {formatScheduleChipLabel(preferences)}
+                      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                     </button>
-                  )}
-                  <FareBadge fare={recommendedJourney.fare} compact />
-                  <span className="whitespace-nowrap rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2 py-1 text-[11px] font-bold text-[var(--wl-text)]">
-                    {recommendedJourney.primaryReason.length > 16
-                      ? recommendedJourney.changesCount === 0
-                        ? 'Direct'
-                        : 'Fastest'
-                      : recommendedJourney.primaryReason}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={triggerReplay}
-                    aria-label="Replay route preview"
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-muted)] hover:text-[var(--wl-text)]"
-                  >
-                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
 
-              <ProportionalJourneyBar journey={recommendedJourney} />
-
-              {/* Visual Stop-Closure Detour Diagram */}
-              {(() => {
-                const closedLeg = recommendedJourney.legs.find(
-                  (l) => l.boardingStopStatus?.replacementStop
-                );
-                const rep = closedLeg?.boardingStopStatus?.replacementStop;
-                if (closedLeg && rep) {
-                  return (
-                    <ClosureDetourStrip
-                      closedStopLetter={closedLeg.boardingStop?.stopLetter}
-                      closedName={closedLeg.startLocation.name}
-                      replacement={rep}
-                    />
-                  );
-                }
-                const firstAlert = recommendedJourney.disruptions[0];
-                if (firstAlert) {
-                  return (
-                    <div className="flex items-center gap-2 rounded-xl border border-[#d97706] bg-[var(--wl-warn-surface)] px-3 py-2 text-xs">
-                      <AlertTriangle
-                        className="h-4 w-4 shrink-0 text-[#d97706]"
-                        aria-hidden="true"
-                      />
-                      <span className="shrink-0 font-bold text-[#d97706]">
-                        {firstAlert.lineName || firstAlert.title}
+                    <div className="flex min-w-0 flex-1 items-baseline gap-1.5 whitespace-nowrap">
+                      <span className="font-display text-3xl font-extrabold leading-none text-[var(--wl-text)]">
+                        {recommendedJourney.estimatedDurationMinutes}
                       </span>
-                      <span className="truncate text-[var(--wl-text)]">
-                        {firstAlert.plainExplanation}
+                      <span className="text-sm font-semibold text-[var(--wl-muted)]">min</span>
+                      <span className="truncate text-sm font-medium text-[var(--wl-muted)]">
+                        · {formatLondonTime(recommendedJourney.estimatedArrivalTime)}
                       </span>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic();
+                        setReplaySpinning(true);
+                        triggerReplay();
+                        window.setTimeout(() => setReplaySpinning(false), 480);
+                      }}
+                      aria-label="Replay route preview"
+                      className="wl-tactile inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                    >
+                      <RotateCcw
+                        className={`h-4 w-4 ${replaySpinning ? 'wl-spin-once' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+
+                  {/* Tier 2: Gracefully wrapping metadata chips */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FareBadge fare={recommendedJourney.fare} compact />
+                    <span className="whitespace-nowrap rounded-lg border border-[var(--wl-border)] bg-[var(--wl-surface-subtle)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wl-text)]">
+                      {recommendedJourney.primaryReason.length > 20
+                        ? recommendedJourney.changesCount === 0
+                          ? 'Direct'
+                          : 'Fastest'
+                        : recommendedJourney.primaryReason}
+                    </span>
+                    {preferences.departureMode !== 'now' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSchedulePicker(true);
+                          openSearchSurface(null);
+                        }}
+                        className="wl-tactile inline-flex items-center gap-1 rounded-lg bg-[var(--wl-gps-surface)] px-2.5 py-0.5 text-[11px] font-bold text-[#0ea5e9]"
+                      >
+                        <Clock className="h-3 w-3" aria-hidden="true" />
+                        {formatScheduleChipLabel(preferences)}
+                      </button>
+                    )}
+                    <span className="whitespace-nowrap rounded-lg bg-[var(--wl-surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--wl-muted)]">
+                      {summaryChipText}
+                    </span>
+                  </div>
+
+                  <ProportionalJourneyBar journey={recommendedJourney} />
+                </div>
+
+                {/* Visual Stop-Closure Detour Diagram or Tappable Expandable Travel Notice */}
+                {(() => {
+                  const closedLeg = recommendedJourney.legs.find(
+                    (l) => l.boardingStopStatus?.replacementStop
                   );
-                }
-                return null;
-              })()}
+                  const rep = closedLeg?.boardingStopStatus?.replacementStop;
+                  if (closedLeg && rep) {
+                    return (
+                      <ClosureDetourStrip
+                        closedStopLetter={closedLeg.boardingStop?.stopLetter}
+                        closedName={closedLeg.startLocation.name}
+                        replacement={rep}
+                      />
+                    );
+                  }
+                  const firstAlert = recommendedJourney.disruptions[0];
+                  if (firstAlert) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setNoticeExpanded((v) => !v)}
+                        aria-expanded={noticeExpanded}
+                        className="flex w-full flex-col gap-1 rounded-xl border border-[#d97706] bg-[var(--wl-warn-surface)] px-3 py-2.5 text-left text-xs transition-colors"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5 font-bold text-[#d97706]">
+                            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {firstAlert.lineName || firstAlert.title}
+                            </span>
+                          </span>
+                          {noticeExpanded ? (
+                            <ChevronUp className="h-4 w-4 shrink-0 text-[#d97706]" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 shrink-0 text-[#d97706]" aria-hidden="true" />
+                          )}
+                        </div>
+                        {firstAlert.plainExplanation && (
+                          <p
+                            className={`text-[11px] leading-relaxed text-[var(--wl-text)] ${
+                              noticeExpanded ? '' : 'line-clamp-2'
+                            }`}
+                          >
+                            {firstAlert.plainExplanation}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
 
-              {recommendedJourney.hasUncertainStops && (
-                <div className="flex items-center gap-2 rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-1.5 text-[11px] text-[var(--wl-muted)]">
-                  <HelpCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Live stop status unverified · check stop signage</span>
-                </div>
-              )}
-
-              {/* Full Expandable Vertical Tube Spine (up to 54dvh!) */}
-              {previewExpanded && (
-                <div className="max-h-[52dvh] overflow-y-auto py-1">
-                  <VerticalTubeSpine legs={recommendedJourney.legs} />
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPreviewExpanded(!previewExpanded)}
-                  className="inline-flex h-12 items-center gap-1 rounded-2xl bg-[var(--wl-surface-subtle)] px-3.5 text-xs font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
-                >
-                  {previewExpanded ? (
-                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  <span>{previewExpanded ? 'Hide' : 'Stops'}</span>
-                </button>
-
-                {alternativeJourneys.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setOverlay('alternatives')}
-                    className="inline-flex h-12 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] px-4 text-xs font-bold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
-                  >
-                    +{alternativeJourneys.length}
-                  </button>
+                {recommendedJourney.hasUncertainStops && (
+                  <div className="flex items-center gap-2 rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2 text-[11px] text-[var(--wl-muted)]">
+                    <HelpCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Live stop status unverified · check stop signage</span>
+                  </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => startActiveJourney(Boolean(liveGps && !gpsOutsideLondon))}
-                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl font-display text-sm font-bold shadow-sm transition-opacity hover:opacity-95"
-                  style={{
-                    backgroundColor: 'var(--wl-action-bg)',
-                    color: 'var(--wl-action-text)',
-                  }}
+                {/* Live Finger-Following Expandable Vertical Tube Spine */}
+                <div
+                  ref={previewDrawerRef}
+                  aria-hidden={!previewExpanded && !isDraggingPreview}
+                  style={{ maxHeight: `${previewDrawerMaxH}px` }}
+                  className={`overflow-y-auto ${
+                    isDraggingPreview
+                      ? 'transition-none'
+                      : 'transition-[max-height] duration-250 ease-out'
+                  } ${previewDrawerMaxH > 0 ? 'py-1' : 'overflow-hidden py-0'}`}
                 >
-                  <Navigation className="h-4 w-4" aria-hidden="true" />
-                  <span>Go</span>
-                </button>
-              </div>
-            </section>
-          )}
+                  {(previewExpanded || isDraggingPreview) && (
+                    <VerticalTubeSpine legs={recommendedJourney.legs} />
+                  )}
+                </div>
 
-          {/* STATE 4: FULLY EXPANDABLE ACTIVE TURN-BY-TURN HUD */}
-          {(screen === 'active' || screen === 'recovery') && activeSession && activeLeg && (
-            <section
-              aria-label="Active turn-by-turn navigation"
-              className="flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] px-4 pb-4 pt-2 shadow-2xl"
-            >
-              <button
-                type="button"
-                onClick={() => setActiveExpanded(!activeExpanded)}
-                onPointerDown={handleDragStart}
-                onPointerUp={(e) => handleDragEnd(e, setActiveExpanded)}
-                aria-label={activeExpanded ? 'Collapse full journey' : 'Expand full journey'}
-                className="flex h-6 w-full items-center justify-center"
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic();
+                      setPreviewExpanded(!previewExpanded);
+                    }}
+                    className="wl-tactile inline-flex h-12 items-center gap-1.5 rounded-2xl bg-[var(--wl-surface-subtle)] px-3.5 text-xs font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                  >
+                    {previewExpanded ? (
+                      <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{previewExpanded ? 'Hide' : 'Stops'}</span>
+                  </button>
+
+                  {alternativeJourneys.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic();
+                        setOverlay('alternatives');
+                      }}
+                      className="wl-tactile inline-flex h-12 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] px-4 text-xs font-bold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                    >
+                      +{alternativeJourneys.length}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic();
+                      startActiveJourney(Boolean(liveGps && !gpsOutsideLondon));
+                    }}
+                    className="wl-tactile inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl font-display text-sm font-bold shadow-sm hover:opacity-95"
+                    style={{
+                      backgroundColor: 'var(--wl-action-bg)',
+                      color: 'var(--wl-action-text)',
+                    }}
+                  >
+                    <Navigation className="h-4 w-4" aria-hidden="true" />
+                    <span>Go</span>
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* STATE 4: FULLY SLIDEABLE ACTIVE TURN-BY-TURN HUD */}
+          {(screen === 'active' || screen === 'recovery') && activeSession && activeLeg && (() => {
+            const isDraggingActive = dragState?.kind === 'active';
+            const activeDrawerMaxH = isDraggingActive
+              ? dragState.heightPx
+              : activeExpanded
+                ? maxSheetDrawerPx
+                : 0;
+
+            return (
+              <section
+                key="dock-active"
+                aria-label="Active turn-by-turn navigation"
+                className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] px-4 pb-4 pt-2 shadow-2xl"
               >
-                <span className="h-1 w-10 rounded-full bg-[var(--wl-border)]" />
-              </button>
+                {/* Live vertical slide grabber */}
+                <div
+                  onPointerDown={(e) =>
+                    handleSheetPointerDown(e, 'active', activeExpanded, setActiveExpanded)
+                  }
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label={
+                    activeExpanded
+                      ? 'Slide down to collapse full journey'
+                      : 'Slide up to expand full journey'
+                  }
+                  className="flex h-6 w-full touch-none select-none items-center justify-center cursor-grab active:cursor-grabbing"
+                >
+                  <span
+                    className={`h-1 rounded-full transition-all duration-150 ${
+                      isDraggingActive
+                        ? 'w-14 bg-[#0ea5e9]'
+                        : 'w-10 bg-[var(--wl-border)]'
+                    }`}
+                  />
+                </div>
 
               {/* Actionable 1-Tap Disruption Swap Diff / Failure Recovery Panel */}
               {(activeSession.activeRerouteAlert || manualRerouteError) && (() => {
@@ -1757,10 +2029,13 @@ function WaylineWorkspace() {
                   phase === 'wait_to_board'
                     ? activeLeg.boardingStop?.stopLetter
                     : activeLeg.alightingStop?.stopLetter;
-                const primaryTitle = shortenStationName(
-                  phase === 'wait_to_board'
-                    ? activeLeg.startLocation.name
-                    : activeLeg.endLocation.name
+                const primaryTitle = stripRedundantStopSuffix(
+                  shortenStationName(
+                    phase === 'wait_to_board'
+                      ? activeLeg.startLocation.name
+                      : activeLeg.endLocation.name
+                  ),
+                  stopLetter
                 );
                 const liveMetres =
                   activeSession.progress.liveRemainingMetres ?? activeLeg.distanceMetres;
@@ -1818,8 +2093,11 @@ function WaylineWorkspace() {
                 return (
                   <>
                     <div
-                      onClick={() => setActiveExpanded(!activeExpanded)}
-                      className="flex cursor-pointer items-center justify-between gap-2.5"
+                      key={`${activeSession.progress.currentLegIndex}-${phase}`}
+                      onPointerDown={(e) =>
+                        handleSheetPointerDown(e, 'active', activeExpanded, setActiveExpanded)
+                      }
+                      className="wl-step-morph-in flex touch-none select-none cursor-grab items-center justify-between gap-2.5 active:cursor-grabbing"
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         {stopLetter ? (
@@ -1837,7 +2115,7 @@ function WaylineWorkspace() {
                           </h1>
                           <p
                             className="truncate text-xs font-semibold"
-                            style={{ color: liveGps ? '#0ea5e9' : 'var(--wl-muted)' }}
+                            style={{ color: gpsNearActiveLeg ? '#0ea5e9' : 'var(--wl-muted)' }}
                           >
                             {metricSub}
                           </p>
@@ -1918,78 +2196,92 @@ function WaylineWorkspace() {
                       activeLegProgress={activeSession.progress.legProgressFraction ?? 0}
                     />
 
-                    {/* Expandable Full Active Journey & Live Arrivals Drawer (up to 52dvh!) */}
-                    {activeExpanded && (
-                      <div className="flex max-h-[52dvh] flex-col gap-3 overflow-y-auto py-1">
-                        {activeLeg.mode !== 'walking' && phase !== 'in_transit' && (
-                          <div className="flex flex-col gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] p-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-[var(--wl-text)]">
-                                Live arrivals
-                              </span>
-                              <span
-                                className="text-[11px] font-medium"
-                                style={{ color: isOffline ? '#d97706' : 'var(--wl-muted)' }}
-                              >
-                                {isOffline
-                                  ? 'Offline · outdated'
-                                  : arrivalsQuery.data?.checkedAt
-                                    ? `Updated ${formatClockNow(arrivalsQuery.data.checkedAt)}`
-                                    : 'Checking TfL…'}
-                              </span>
-                            </div>
-                            {liveArrivals.length === 0 ? (
-                              <p className="text-xs text-[var(--wl-muted)]">
-                                {isOffline
-                                  ? 'Reconnect for live countdowns'
-                                  : 'No live countdown available right now'}
-                              </p>
-                            ) : (
-                              <div className="flex flex-col gap-2">
-                                {liveArrivals.slice(0, 4).map((arr) => (
-                                  <div
-                                    key={arr.id}
-                                    className="flex items-center justify-between gap-2"
-                                  >
-                                    <div className="flex min-w-0 items-center gap-2">
-                                      <LineColorPill
-                                        label={arr.lineName}
-                                        mode={arr.mode}
-                                      />
-                                      <span className="truncate text-xs font-medium text-[var(--wl-text)]">
-                                        {arr.destinationName}
+                    {/* Live Finger-Following Expandable Active Journey & Live Arrivals Drawer */}
+                    <div
+                      ref={activeDrawerRef}
+                      aria-hidden={!activeExpanded && !isDraggingActive}
+                      style={{ maxHeight: `${activeDrawerMaxH}px` }}
+                      className={`flex flex-col gap-3 overflow-y-auto ${
+                        isDraggingActive
+                          ? 'transition-none'
+                          : 'transition-[max-height] duration-250 ease-out'
+                      } ${activeDrawerMaxH > 0 ? 'py-1' : 'overflow-hidden py-0'}`}
+                    >
+                      {(activeExpanded || isDraggingActive) && (
+                        <>
+                          {activeLeg.mode !== 'walking' && phase !== 'in_transit' && (
+                            <div className="flex flex-col gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] p-3">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-[var(--wl-text)]">
+                                  Live arrivals
+                                </span>
+                                <span
+                                  className="text-[11px] font-medium"
+                                  style={{ color: isOffline ? '#d97706' : 'var(--wl-muted)' }}
+                                >
+                                  {isOffline
+                                    ? 'Offline · outdated'
+                                    : arrivalsQuery.data?.checkedAt
+                                      ? `Updated ${formatClockNow(arrivalsQuery.data.checkedAt)}`
+                                      : 'Checking TfL…'}
+                                </span>
+                              </div>
+                              {liveArrivals.length === 0 ? (
+                                <p className="text-xs text-[var(--wl-muted)]">
+                                  {isOffline
+                                    ? 'Reconnect for live countdowns'
+                                    : 'No live countdown available right now'}
+                                </p>
+                              ) : (
+                                <div className="flex flex-col gap-2">
+                                  {liveArrivals.slice(0, 4).map((arr) => (
+                                    <div
+                                      key={arr.id}
+                                      className="flex items-center justify-between gap-2"
+                                    >
+                                      <div className="flex min-w-0 items-center gap-2">
+                                        <LineColorPill
+                                          label={arr.lineName}
+                                          mode={arr.mode}
+                                        />
+                                        <span className="truncate text-xs font-medium text-[var(--wl-text)]">
+                                          {arr.destinationName}
+                                        </span>
+                                      </div>
+                                      <span className="shrink-0 text-xs font-bold text-[#16a34a]">
+                                        {formatArrivalCountdown(arr.timeToStationSeconds)}
                                       </span>
                                     </div>
-                                    <span className="shrink-0 text-xs font-bold text-[#16a34a]">
-                                      {formatArrivalCountdown(arr.timeToStationSeconds)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
-                        <VerticalTubeSpine
-                          legs={activeSession.journey.legs}
-                          activeLegIndex={activeSession.progress.currentLegIndex}
-                          activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
-                          confirmedStopIndex={activeSession.progress.confirmedStopIndex ?? null}
-                          onSyncStop={
-                            phase === 'in_transit' && isRailMode(activeLeg.mode)
-                              ? syncUndergroundStop
-                              : undefined
-                          }
-                        />
-                      </div>
-                    )}
+                          <VerticalTubeSpine
+                            legs={activeSession.journey.legs}
+                            activeLegIndex={activeSession.progress.currentLegIndex}
+                            activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
+                            confirmedStopIndex={activeSession.progress.confirmedStopIndex ?? null}
+                            onSyncStop={
+                              phase === 'in_transit' && isRailMode(activeLeg.mode)
+                                ? syncUndergroundStop
+                                : undefined
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setShowEndConfirm(true)}
+                        onClick={() => {
+                          triggerHaptic();
+                          setShowEndConfirm(true);
+                        }}
                         aria-label="End trip"
-                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-muted)] hover:bg-[var(--wl-surface-elevated)] hover:text-[var(--wl-text)]"
+                        className="wl-tactile inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-muted)] hover:bg-[var(--wl-surface-elevated)] hover:text-[var(--wl-text)]"
                       >
                         <X className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -1997,9 +2289,12 @@ function WaylineWorkspace() {
                       <button
                         type="button"
                         disabled={isManualReplanning}
-                        onClick={() => void handleManualReplan()}
+                        onClick={() => {
+                          triggerHaptic();
+                          void handleManualReplan();
+                        }}
                         aria-label="Recalculate route"
-                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)] disabled:opacity-60"
+                        className="wl-tactile inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)] disabled:opacity-60"
                       >
                         <RefreshCw
                           className={`h-4 w-4 ${isManualReplanning ? 'wl-spin' : ''}`}
@@ -2009,9 +2304,12 @@ function WaylineWorkspace() {
 
                       <button
                         type="button"
-                        onClick={() => setActiveExpanded(!activeExpanded)}
+                        onClick={() => {
+                          triggerHaptic();
+                          setActiveExpanded(!activeExpanded);
+                        }}
                         aria-label={activeExpanded ? 'Hide full journey' : 'Show full journey'}
-                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                        className="wl-tactile inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--wl-surface-subtle)] text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
                       >
                         {activeExpanded ? (
                           <ChevronDown className="h-5 w-5" aria-hidden="true" />
@@ -2022,43 +2320,54 @@ function WaylineWorkspace() {
 
                       <button
                         type="button"
-                        onClick={() => confirmJourneyAction(nextConfirmAction)}
-                        className="flex h-12 flex-1 items-center justify-center rounded-2xl font-display text-sm font-bold shadow-sm transition-opacity hover:opacity-95"
+                        onClick={() => {
+                          triggerHaptic();
+                          setStepConfirmedFlash(true);
+                          confirmJourneyAction(nextConfirmAction);
+                          window.setTimeout(() => setStepConfirmedFlash(false), 420);
+                        }}
+                        className="wl-tactile flex h-12 flex-1 items-center justify-center gap-1.5 rounded-2xl font-display text-sm font-bold shadow-sm hover:opacity-95"
                         style={{
-                          backgroundColor: 'var(--wl-action-bg)',
-                          color: 'var(--wl-action-text)',
+                          backgroundColor: stepConfirmedFlash ? '#16a34a' : 'var(--wl-action-bg)',
+                          color: stepConfirmedFlash ? '#ffffff' : 'var(--wl-action-text)',
                         }}
                       >
-                        {actionLabel}
+                        {stepConfirmedFlash && <Check className="h-4 w-4" aria-hidden="true" />}
+                        <span>{actionLabel}</span>
                       </button>
                     </div>
                   </>
                 );
               })()}
             </section>
-          )}
+            );
+          })()}
 
           {/* STATE 5: ARRIVED MINIMAL CARD */}
           {screen === 'completion' && completionSummary && (
             <section
+              key="dock-completion"
               aria-label="Destination reached"
-              className="flex flex-col gap-3.5 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4.5 shadow-2xl"
+              className="wl-dock-morph-in flex flex-col gap-3.5 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4 shadow-2xl"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--wl-clear-surface)] text-[#16a34a]">
-                    <Check className="h-4 w-4" aria-hidden="true" />
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="wl-arrival-pop inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#16a34a]/40 bg-[var(--wl-clear-surface)] text-[#16a34a]">
+                    <Check className="h-5 w-5" aria-hidden="true" />
                   </span>
-                  <h1 className="truncate font-display text-lg font-bold text-[var(--wl-text)]">
-                    {completionSummary.journey.destination.name}
-                  </h1>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-[#16a34a]">Destination reached</div>
+                    <h1 className="truncate font-display text-lg font-bold text-[var(--wl-text)]">
+                      {completionSummary.journey.destination.name}
+                    </h1>
+                  </div>
                 </div>
-                <span className="shrink-0 text-xs font-semibold text-[var(--wl-muted)]">
+                <span className="shrink-0 text-xs font-bold text-[var(--wl-muted)]">
                   {completionSummary.actualDurationMinutes} min trip
                 </span>
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              <div className="wl-no-scrollbar flex items-center gap-2 overflow-x-auto">
                 {(
                   [
                     ['home', 'Home'],
@@ -2073,6 +2382,7 @@ function WaylineWorkspace() {
                       key={cat}
                       type="button"
                       onClick={() => {
+                        triggerHaptic();
                         setSavedSlotFeedback(cat);
                         upsertSavedPlace({
                           label:
@@ -2083,7 +2393,7 @@ function WaylineWorkspace() {
                           location: completionSummary.journey.destination,
                         });
                       }}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors"
+                      className="wl-tactile inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
                       style={{
                         backgroundColor: active
                           ? 'var(--wl-clear-surface)'
@@ -2096,7 +2406,7 @@ function WaylineWorkspace() {
                       ) : (
                         <Bookmark className="h-3.5 w-3.5 text-[var(--wl-muted)]" aria-hidden="true" />
                       )}
-                      {label}
+                      {active ? 'Saved' : label}
                     </button>
                   );
                 })}
@@ -2105,10 +2415,11 @@ function WaylineWorkspace() {
               <button
                 type="button"
                 onClick={() => {
+                  triggerHaptic();
                   setSavedSlotFeedback(null);
                   setScreen('home');
                 }}
-                className="flex h-12 w-full items-center justify-center rounded-2xl font-display text-sm font-bold"
+                className="wl-tactile flex h-12 w-full items-center justify-center rounded-2xl font-display text-sm font-bold"
                 style={{
                   backgroundColor: 'var(--wl-action-bg)',
                   color: 'var(--wl-action-text)',

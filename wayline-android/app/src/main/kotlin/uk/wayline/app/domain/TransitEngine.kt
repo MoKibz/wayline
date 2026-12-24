@@ -151,6 +151,89 @@ object TransitEngine {
     )
     .trim()
 
+  private val STOP_PREFIX_REGEX = Regex("^Stop\\s+", RegexOption.IGNORE_CASE)
+  private val TRAILING_STOP_SUFFIX_REGEX =
+    Regex("\\s*(?:\\(\\s*Stop\\s+([^)]+)\\s*\\)|,\\s*Stop\\s+([^,]+))\\s*$", RegexOption.IGNORE_CASE)
+
+  fun formatStopBadgeText(raw: String): String {
+    val cleaned = raw.trim()
+      .replace(STOP_PREFIX_REGEX, "")
+      .replace("->", "→")
+      .replace("<-", "←")
+      .trim()
+      .uppercase(Locale.ROOT)
+    return cleaned.take(5)
+  }
+
+  fun stripRedundantStopSuffix(stopName: String, stopLetter: String?): String {
+    val trimmed = stopName.trim()
+    val badge = stopLetter?.let(::formatStopBadgeText).orEmpty()
+    if (badge.isEmpty()) return trimmed
+    val match = TRAILING_STOP_SUFFIX_REGEX.find(trimmed) ?: return trimmed
+    val suffixToken = (match.groupValues[1].ifBlank { match.groupValues[2] })
+    if (formatStopBadgeText(suffixToken) == badge) {
+      return trimmed.substring(0, match.range.first).trim()
+    }
+    return trimmed
+  }
+
+  fun isSameTransferStop(
+    legToName: String,
+    legToStopLetter: String?,
+    nextFromName: String,
+    nextFromStopLetter: String?
+  ): Boolean {
+    val normTo = shortenStationName(legToName).trim()
+    val normFrom = shortenStationName(nextFromName).trim()
+    val badgeTo = legToStopLetter?.let(::formatStopBadgeText).orEmpty()
+    val badgeFrom = nextFromStopLetter?.let(::formatStopBadgeText).orEmpty()
+    if (badgeTo.isNotEmpty() && badgeFrom.isNotEmpty() && badgeTo != badgeFrom) {
+      return false
+    }
+    if (normTo.equals(normFrom, ignoreCase = true)) {
+      return true
+    }
+    if (badgeTo.isNotEmpty() && badgeTo == badgeFrom) {
+      val baseTo = stripRedundantStopSuffix(normTo, badgeTo)
+      val baseFrom = stripRedundantStopSuffix(normFrom, badgeFrom)
+      return baseTo.equals(baseFrom, ignoreCase = true)
+    }
+    return false
+  }
+
+  /**
+   * Resolves snap target (expanded vs collapsed) after a live vertical slide gesture.
+   * Negative velocity means sliding upward (expand); positive velocity means sliding downward (collapse).
+   */
+  fun resolveSheetSnapExpanded(
+    wasExpanded: Boolean,
+    currentHeightPx: Float,
+    maxHeightPx: Float,
+    velocityPxPerSec: Float
+  ): Boolean {
+    if (maxHeightPx <= 0f) return wasExpanded
+    if (velocityPxPerSec <= -450f) return true
+    if (velocityPxPerSec >= 450f) return false
+    val fraction = (currentHeightPx / maxHeightPx).coerceIn(0f, 1f)
+    return if (wasExpanded) fraction > 0.72f else fraction >= 0.25f
+  }
+
+  /**
+   * Caps map bottom padding when bottom sheet expands tall so route markers never collide with the Top HUD.
+   */
+  fun capMapBottomPaddingPx(
+    dockHeightPx: Int,
+    viewportHeightPx: Int,
+    isCardExpandedTall: Boolean,
+    extraPaddingPx: Int
+  ): Int {
+    val raw = (dockHeightPx + extraPaddingPx).coerceAtLeast(0)
+    if (viewportHeightPx <= 0) return raw
+    val maxFraction = if (isCardExpandedTall) 0.46f else 0.55f
+    val cap = (viewportHeightPx * maxFraction).roundToInt()
+    return min(raw, cap)
+  }
+
   fun formatCoord5(value: Double): String = String.format(Locale.ROOT, "%.5f", value)
 
   fun formatCoord6(value: Double): String = String.format(Locale.ROOT, "%.6f", value)
