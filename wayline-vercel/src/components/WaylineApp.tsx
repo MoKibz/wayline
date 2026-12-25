@@ -36,6 +36,7 @@ import {
 import { DEFAULT_LONDON_CENTER } from '@/domain/constants';
 import {
   capMapBottomPaddingPx,
+  computeInvariantSlideHeightPx,
   resolveSheetSnapExpanded,
   shortenStationName,
   stripRedundantStopSuffix,
@@ -204,9 +205,10 @@ function WaylineWorkspace() {
   const [destQuery, setDestQuery] = useState('');
   const [suggestions, setSuggestions] = useState<Location[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [savedSlotFeedback, setSavedSlotFeedback] = useState<SavedPlaceCategory | null>(null);
+  const [savedSlotsFeedback, setSavedSlotsFeedback] = useState<SavedPlaceCategory[]>([]);
   const [isManualReplanning, setIsManualReplanning] = useState(false);
   const [manualRerouteError, setManualRerouteError] = useState<string | null>(null);
+  const [routeUpToDateNotice, setRouteUpToDateNotice] = useState(false);
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [osDark, setOsDark] = useState(false);
@@ -219,6 +221,8 @@ function WaylineWorkspace() {
   const inFlightPlanKeyRef = useRef<string | null>(null);
   const previewDrawerRef = useRef<HTMLDivElement>(null);
   const activeDrawerRef = useRef<HTMLDivElement>(null);
+  const previewInnerRef = useRef<HTMLDivElement>(null);
+  const activeInnerRef = useRef<HTMLDivElement>(null);
   const sheetDragRef = useRef<{
     active: boolean;
     kind: 'preview' | 'active';
@@ -235,6 +239,8 @@ function WaylineWorkspace() {
     kind: 'preview' | 'active';
     heightPx: number;
   } | null>(null);
+  const [previewNaturalPx, setPreviewNaturalPx] = useState(320);
+  const [activeNaturalPx, setActiveNaturalPx] = useState(340);
   const [viewportHeight, setViewportHeight] = useState(800);
   const [noticeExpanded, setNoticeExpanded] = useState(false);
   const [replaySpinning, setReplaySpinning] = useState(false);
@@ -308,17 +314,40 @@ function WaylineWorkspace() {
     };
   }, [hydrateFromStorage, setOffline]);
 
-  // Measure real top & bottom HUD dimensions dynamically
+  // Measure real top & bottom HUD dimensions dynamically (skip during active slide drag to avoid 60Hz map thrash)
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
     const obs = new ResizeObserver(() => {
       if (topHudRef.current) setTopHudHeight(topHudRef.current.offsetHeight);
-      if (bottomDockRef.current) setBottomDockHeight(bottomDockRef.current.offsetHeight);
+      if (bottomDockRef.current && !sheetDragRef.current?.active) {
+        setBottomDockHeight(bottomDockRef.current.offsetHeight);
+      }
     });
     if (topHudRef.current) obs.observe(topHudRef.current);
     if (bottomDockRef.current) obs.observe(bottomDockRef.current);
     return () => obs.disconnect();
   }, [screen, previewExpanded, activeExpanded]);
+
+  // Keep natural drawer heights accurately measured so opening/closing glides with zero deadzone or teleport
+  useEffect(() => {
+    const syncHeights = () => {
+      const cap = Math.max(240, Math.min(480, Math.round(viewportHeight * 0.5)));
+      if (previewInnerRef.current) {
+        const h = previewInnerRef.current.scrollHeight;
+        if (h > 20) setPreviewNaturalPx(Math.min(cap, h + 8));
+      }
+      if (activeInnerRef.current) {
+        const h = activeInnerRef.current.scrollHeight;
+        if (h > 20) setActiveNaturalPx(Math.min(cap, h + 8));
+      }
+    };
+    syncHeights();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(syncHeights);
+    if (previewInnerRef.current) obs.observe(previewInnerRef.current);
+    if (activeInnerRef.current) obs.observe(activeInnerRef.current);
+    return () => obs.disconnect();
+  }, [screen, recommendedJourney?.id, activeSession?.journey.id, viewportHeight]);
 
   // Sync text inputs when store origin/destination update externally (selection, swap, GPS),
   // without stripping trailing spaces while the user is typing.
@@ -699,6 +728,9 @@ function WaylineWorkspace() {
           acceptRerouteAndContinue();
           setManualRerouteError(res.reroute.explanation);
         }
+      } else {
+        setRouteUpToDateNotice(true);
+        window.setTimeout(() => setRouteUpToDateNotice(false), 3000);
       }
     } catch (err) {
       setManualRerouteError(
@@ -838,9 +870,12 @@ function WaylineWorkspace() {
         return;
       }
       dragCleanupRef.current?.();
-      const drawerEl = kind === 'preview' ? previewDrawerRef.current : activeDrawerRef.current;
-      const measured = drawerEl ? Math.min(maxSheetDrawerPx, drawerEl.scrollHeight) : maxSheetDrawerPx;
-      const effectiveMax = isExpanded && measured > 60 ? measured : maxSheetDrawerPx;
+      const innerEl = kind === 'preview' ? previewInnerRef.current : activeInnerRef.current;
+      const fallbackNat = kind === 'preview' ? previewNaturalPx : activeNaturalPx;
+      const measured = innerEl && innerEl.scrollHeight > 20
+        ? Math.min(maxSheetDrawerPx, innerEl.scrollHeight + 8)
+        : Math.min(maxSheetDrawerPx, fallbackNat);
+      const effectiveMax = Math.max(80, measured);
       const startHeight = isExpanded ? effectiveMax : 0;
       const drag = {
         active: false,
@@ -872,9 +907,12 @@ function WaylineWorkspace() {
           cur.lastY = ev.clientY;
           cur.lastTime = now;
         }
-        const nextHeight = Math.max(
-          0,
-          Math.min(maxSheetDrawerPx, cur.startHeight - dyFromStart)
+        // Invariant viewport-relative slide height (negative dyFromStart = sliding upward)
+        const nextHeight = computeInvariantSlideHeightPx(
+          cur.startHeight,
+          -cur.startY,
+          -ev.clientY,
+          cur.maxHeight
         );
         cur.currentHeight = nextHeight;
         setDragState({ kind: cur.kind, heightPx: nextHeight });
@@ -915,7 +953,7 @@ function WaylineWorkspace() {
       window.addEventListener('pointerup', finish);
       window.addEventListener('pointercancel', finish);
     },
-    [maxSheetDrawerPx, triggerHaptic]
+    [maxSheetDrawerPx, previewNaturalPx, activeNaturalPx, triggerHaptic]
   );
 
   const liveArrivals = arrivalsQuery.data?.arrivals ?? [];
@@ -1106,7 +1144,7 @@ function WaylineWorkspace() {
       )}
 
       {/* 3. RIGHT-EDGE VERTICAL MAP CONTROL RAIL (3D/2D, +, -, Follow GPS) */}
-      {screen !== 'search' && !isCardExpandedTall && (
+      {screen !== 'search' && !isCardExpandedTall && !dragState && (
         <div
           className="pointer-events-none fixed right-3.5 z-20 flex flex-col items-center gap-2 transition-all duration-200"
           style={{ bottom: `${bottomDockHeight + 16}px` }}
@@ -1614,10 +1652,10 @@ function WaylineWorkspace() {
           {/* STATE 3: FULLY SLIDEABLE ROUTE PREVIEW DOCK */}
           {screen === 'recommended' && recommendedJourney && (() => {
             const isDraggingPreview = dragState?.kind === 'preview';
-            const previewDrawerMaxH = isDraggingPreview
+            const previewDrawerH = isDraggingPreview
               ? dragState.heightPx
               : previewExpanded
-                ? maxSheetDrawerPx
+                ? Math.min(maxSheetDrawerPx, previewNaturalPx)
                 : 0;
             const summaryChipText = `${
               recommendedJourney.changesCount === 0
@@ -1795,20 +1833,30 @@ function WaylineWorkspace() {
                   </div>
                 )}
 
-                {/* Live Finger-Following Expandable Vertical Tube Spine */}
+                {/* Live Finger-Following Expandable Vertical Tube Spine (stays mounted during close for silky zero-teleport glide!) */}
                 <div
-                  ref={previewDrawerRef}
+                  ref={(el) => {
+                    previewDrawerRef.current = el;
+                    if (el) {
+                      (el as HTMLDivElement & { inert: boolean }).inert =
+                        !previewExpanded && !isDraggingPreview;
+                    }
+                  }}
                   aria-hidden={!previewExpanded && !isDraggingPreview}
-                  style={{ maxHeight: `${previewDrawerMaxH}px` }}
-                  className={`overflow-y-auto ${
+                  style={{ height: `${previewDrawerH}px` }}
+                  className={`${
+                    previewExpanded && !isDraggingPreview
+                      ? 'overflow-y-auto'
+                      : 'overflow-hidden'
+                  } ${
                     isDraggingPreview
                       ? 'transition-none'
-                      : 'transition-[max-height] duration-250 ease-out'
-                  } ${previewDrawerMaxH > 0 ? 'py-1' : 'overflow-hidden py-0'}`}
+                      : 'transition-[height] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                  }`}
                 >
-                  {(previewExpanded || isDraggingPreview) && (
+                  <div ref={previewInnerRef} className="py-1">
                     <VerticalTubeSpine legs={recommendedJourney.legs} />
-                  )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2.5">
@@ -1864,10 +1912,10 @@ function WaylineWorkspace() {
           {/* STATE 4: FULLY SLIDEABLE ACTIVE TURN-BY-TURN HUD */}
           {(screen === 'active' || screen === 'recovery') && activeSession && activeLeg && (() => {
             const isDraggingActive = dragState?.kind === 'active';
-            const activeDrawerMaxH = isDraggingActive
+            const activeDrawerH = isDraggingActive
               ? dragState.heightPx
               : activeExpanded
-                ? maxSheetDrawerPx
+                ? Math.min(maxSheetDrawerPx, activeNaturalPx)
                 : 0;
 
             return (
@@ -1898,6 +1946,26 @@ function WaylineWorkspace() {
                     }`}
                   />
                 </div>
+
+              {routeUpToDateNotice && !activeSession.activeRerouteAlert && !manualRerouteError && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-[#16a34a]/40 bg-[var(--wl-clear-surface)] px-3 py-2 text-xs font-semibold text-[#16a34a]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Route is up to date
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRouteUpToDateNotice(false)}
+                    aria-label="Dismiss"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-full"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
 
               {/* Actionable 1-Tap Disruption Swap Diff / Failure Recovery Panel */}
               {(activeSession.activeRerouteAlert || manualRerouteError) && (() => {
@@ -2198,79 +2266,87 @@ function WaylineWorkspace() {
 
                     {/* Live Finger-Following Expandable Active Journey & Live Arrivals Drawer */}
                     <div
-                      ref={activeDrawerRef}
+                      ref={(el) => {
+                        activeDrawerRef.current = el;
+                        if (el) {
+                          (el as HTMLDivElement & { inert: boolean }).inert =
+                            !activeExpanded && !isDraggingActive;
+                        }
+                      }}
                       aria-hidden={!activeExpanded && !isDraggingActive}
-                      style={{ maxHeight: `${activeDrawerMaxH}px` }}
-                      className={`flex flex-col gap-3 overflow-y-auto ${
+                      style={{ height: `${activeDrawerH}px` }}
+                      className={`${
+                        activeExpanded && !isDraggingActive
+                          ? 'overflow-y-auto'
+                          : 'overflow-hidden'
+                      } ${
                         isDraggingActive
                           ? 'transition-none'
-                          : 'transition-[max-height] duration-250 ease-out'
-                      } ${activeDrawerMaxH > 0 ? 'py-1' : 'overflow-hidden py-0'}`}
+                          : 'transition-[height] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                      }`}
                     >
-                      {(activeExpanded || isDraggingActive) && (
-                        <>
-                          {activeLeg.mode !== 'walking' && phase !== 'in_transit' && (
-                            <div className="flex flex-col gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] p-3">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold text-[var(--wl-text)]">
-                                  Live arrivals
-                                </span>
-                                <span
-                                  className="text-[11px] font-medium"
-                                  style={{ color: isOffline ? '#d97706' : 'var(--wl-muted)' }}
-                                >
-                                  {isOffline
-                                    ? 'Offline · outdated'
-                                    : arrivalsQuery.data?.checkedAt
-                                      ? `Updated ${formatClockNow(arrivalsQuery.data.checkedAt)}`
-                                      : 'Checking TfL…'}
-                                </span>
-                              </div>
-                              {liveArrivals.length === 0 ? (
-                                <p className="text-xs text-[var(--wl-muted)]">
-                                  {isOffline
-                                    ? 'Reconnect for live countdowns'
-                                    : 'No live countdown available right now'}
-                                </p>
-                              ) : (
-                                <div className="flex flex-col gap-2">
-                                  {liveArrivals.slice(0, 4).map((arr) => (
-                                    <div
-                                      key={arr.id}
-                                      className="flex items-center justify-between gap-2"
-                                    >
-                                      <div className="flex min-w-0 items-center gap-2">
-                                        <LineColorPill
-                                          label={arr.lineName}
-                                          mode={arr.mode}
-                                        />
-                                        <span className="truncate text-xs font-medium text-[var(--wl-text)]">
-                                          {arr.destinationName}
-                                        </span>
-                                      </div>
-                                      <span className="shrink-0 text-xs font-bold text-[#16a34a]">
-                                        {formatArrivalCountdown(arr.timeToStationSeconds)}
+                      <div ref={activeInnerRef} className="flex flex-col gap-3 py-1">
+                        {activeLeg.mode !== 'walking' && phase !== 'in_transit' && (
+                          <div className="flex flex-col gap-2 rounded-2xl bg-[var(--wl-surface-subtle)] p-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-[var(--wl-text)]">
+                                Live arrivals
+                              </span>
+                              <span
+                                className="text-[11px] font-medium"
+                                style={{ color: isOffline ? '#d97706' : 'var(--wl-muted)' }}
+                              >
+                                {isOffline
+                                  ? 'Offline · outdated'
+                                  : arrivalsQuery.data?.checkedAt
+                                    ? `Updated ${formatClockNow(arrivalsQuery.data.checkedAt)}`
+                                    : 'Checking TfL…'}
+                              </span>
+                            </div>
+                            {liveArrivals.length === 0 ? (
+                              <p className="text-xs text-[var(--wl-muted)]">
+                                {isOffline
+                                  ? 'Reconnect for live countdowns'
+                                  : 'No live countdown available right now'}
+                              </p>
+                            ) : (
+                              <div className="flex flex-col gap-2">
+                                {liveArrivals.slice(0, 4).map((arr) => (
+                                  <div
+                                    key={arr.id}
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <LineColorPill
+                                        label={arr.lineName}
+                                        mode={arr.mode}
+                                      />
+                                      <span className="truncate text-xs font-medium text-[var(--wl-text)]">
+                                        {arr.destinationName}
                                       </span>
                                     </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
+                                    <span className="shrink-0 text-xs font-bold text-[#16a34a]">
+                                      {formatArrivalCountdown(arr.timeToStationSeconds)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
-                          <VerticalTubeSpine
-                            legs={activeSession.journey.legs}
-                            activeLegIndex={activeSession.progress.currentLegIndex}
-                            activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
-                            confirmedStopIndex={activeSession.progress.confirmedStopIndex ?? null}
-                            onSyncStop={
-                              phase === 'in_transit' && isRailMode(activeLeg.mode)
-                                ? syncUndergroundStop
-                                : undefined
-                            }
-                          />
-                        </>
-                      )}
+                        <VerticalTubeSpine
+                          legs={activeSession.journey.legs}
+                          activeLegIndex={activeSession.progress.currentLegIndex}
+                          activeWalkStepIndex={activeSession.progress.activeWalkStepIndex ?? null}
+                          confirmedStopIndex={activeSession.progress.confirmedStopIndex ?? null}
+                          onSyncStop={
+                            phase === 'in_transit' && isRailMode(activeLeg.mode)
+                              ? syncUndergroundStop
+                              : undefined
+                          }
+                        />
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2.5">
@@ -2376,14 +2452,16 @@ function WaylineWorkspace() {
                     ['custom', 'Save'],
                   ] as const
                 ).map(([cat, label]) => {
-                  const active = savedSlotFeedback === cat;
+                  const active = savedSlotsFeedback.includes(cat);
                   return (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => {
                         triggerHaptic();
-                        setSavedSlotFeedback(cat);
+                        setSavedSlotsFeedback((prev) =>
+                          prev.includes(cat) ? prev : [...prev, cat]
+                        );
                         upsertSavedPlace({
                           label:
                             cat === 'custom'
@@ -2416,7 +2494,7 @@ function WaylineWorkspace() {
                 type="button"
                 onClick={() => {
                   triggerHaptic();
-                  setSavedSlotFeedback(null);
+                  setSavedSlotsFeedback([]);
                   setScreen('home');
                 }}
                 className="wl-tactile flex h-12 w-full items-center justify-center rounded-2xl font-display text-sm font-bold"
@@ -2469,6 +2547,16 @@ function WaylineWorkspace() {
         onUpdateSettings={updateSettings}
         onRequestGps={requestBrowserGps}
         onEditSavedSlot={(cat) => openSearchSurface(cat)}
+        onSelectSavedPlace={(place) => {
+          setOverlay('none');
+          setDestination(place.location);
+          setDestQuery(place.location.name);
+          if (origin || (liveGps && !gpsOutsideLondon)) {
+            void executePlan(undefined, place.location, place.preferredProfile);
+          } else {
+            openSearchSurface(null);
+          }
+        }}
         onRemoveSavedPlace={removeSavedPlace}
         onRepeatHistory={handleRepeatHistory}
         onDeleteHistory={deleteHistoryEntry}

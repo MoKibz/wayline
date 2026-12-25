@@ -881,7 +881,7 @@ export default function LondonMapCanvas({
           !is3D
             ? 0
             : isXRay
-              ? 0.24
+              ? 0.38
               : ['interpolate', ['linear'], ['zoom'], 13.3, 0, 14.1, 0.85]
         );
       }
@@ -932,25 +932,27 @@ export default function LondonMapCanvas({
       (map.getSource('wayline-3d-stations') as maplibregl.GeoJSONSource | undefined)?.setData(scene.stations);
 
       if (allowCamera && followUser) {
+        const modeKey = `${activeSession.journey.id}:${activeSession.progress.currentLegIndex}:${activeSession.progress.phase}:${recenterTick}`;
+        const prevCam = lastCameraTargetRef.current;
+        const snapNow = !prevCam || prevCam.key !== modeKey;
+
         const cam = computeChaseCamera({
           pose,
           mode: activeLeg.mode,
           phase: activeSession.progress.phase,
           is3D,
           compassHeadingDeg: liveHeadingRef.current,
-          previousBearingDeg: chaseBearingRef.current,
+          previousBearingDeg: snapNow ? null : chaseBearingRef.current,
           isStationary: (lastGps?.speedMps ?? 0) < 0.4,
         });
         chaseBearingRef.current = cam.bearing;
 
-        const modeKey = `${activeSession.journey.id}:${activeSession.progress.currentLegIndex}:${activeSession.progress.phase}:${recenterTick}`;
-        const prevCam = lastCameraTargetRef.current;
         const distShift = prevCam ? haversineMetres(prevCam.center, cam.center) : 999;
         const bearingShift = prevCam
           ? Math.abs(shortestAngleDeltaDeg(prevCam.bearing, cam.bearing))
           : 999;
 
-        if (!prevCam || prevCam.key !== modeKey || distShift > 4 || bearingShift > 4) {
+        if (snapNow || distShift > 4 || bearingShift > 4) {
           lastCameraTargetRef.current = {
             center: cam.center,
             bearing: cam.bearing,

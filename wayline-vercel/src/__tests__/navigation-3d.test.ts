@@ -9,6 +9,7 @@ import {
   resolveActiveVehiclePose,
   samplePolylineAtDistance,
   samplePolylineByFraction,
+  shouldAutoEngageOnBoardChaseView,
   shouldUseXRayMode,
 } from '@/domain/navigation-3d';
 import { applyManualConfirmation } from '@/domain/rerouting';
@@ -213,7 +214,7 @@ describe('Mode-Aware 3D Navigation Geometry, Vehicles & Chase Camera', () => {
     expect(colors).toContain('#E1251B');
   });
 
-  it('enforces 60° max chase pitch across Walk (58°), Bus (60°), Tube (58°), At Stop (54°), and 0° in 2D', () => {
+  it('uses the unified 60° rear-top 3D chase camera (zoom 16.6, pitch 60°, lead 52m) by default when on board any bus, Tube, or train', () => {
     const basePose = {
       point: { lat: 51.5152, lon: -0.1419 },
       bearingDeg: 45,
@@ -238,27 +239,32 @@ describe('Mode-Aware 3D Navigation Geometry, Vehicles & Chase Camera', () => {
     expect(walkCam.zoom).toBe(17.4);
     expect(walkCam.leadMetres).toBe(24);
 
-    const busCam = computeChaseCamera({
-      pose: basePose,
-      mode: 'public-bus',
-      phase: 'in_transit',
-      is3D: true,
-      previousBearingDeg: null,
-    });
-    expect(busCam.pitch).toBe(60);
-    expect(busCam.zoom).toBe(16.6);
-    expect(busCam.leadMetres).toBe(52);
-
-    const tubeCam = computeChaseCamera({
-      pose: { ...basePose, source: 'estimated_underground' },
-      mode: 'tube',
-      phase: 'in_transit',
-      is3D: true,
-      previousBearingDeg: null,
-    });
-    expect(tubeCam.pitch).toBe(58);
-    expect(tubeCam.zoom).toBe(15.6);
-    expect(tubeCam.leadMetres).toBe(125);
+    // Every transit mode on board (Bus, Tube, Elizabeth, Overground, DLR, Tram, Rail) shares the exact rear-top 3D chase view
+    const transitModes = [
+      'public-bus',
+      'tube',
+      'elizabeth-line',
+      'overground',
+      'dlr',
+      'tram',
+      'train',
+    ] as const;
+    for (const mode of transitModes) {
+      const cam = computeChaseCamera({
+        pose: {
+          ...basePose,
+          source: mode === 'public-bus' ? 'gps' : 'estimated_underground',
+        },
+        mode,
+        phase: 'in_transit',
+        is3D: true,
+        previousBearingDeg: null,
+      });
+      expect(cam.pitch).toBe(60);
+      expect(cam.zoom).toBe(16.6);
+      expect(cam.leadMetres).toBe(52);
+      expect(cam.bearing).toBe(45);
+    }
 
     const waitCam = computeChaseCamera({
       pose: basePose,
@@ -280,6 +286,66 @@ describe('Mode-Aware 3D Navigation Geometry, Vehicles & Chase Camera', () => {
     expect(flat2DCam.pitch).toBe(0);
     expect(flat2DCam.bearing).toBe(0);
     expect(flat2DCam.leadMetres).toBe(0);
+
+    // Auto-engage helper fires strictly when entering in_transit on any bus/train (not walking or already on board)
+    expect(shouldAutoEngageOnBoardChaseView('wait_to_board', 'in_transit', 'public-bus')).toBe(true);
+    expect(shouldAutoEngageOnBoardChaseView('wait_to_board', 'in_transit', 'tube')).toBe(true);
+    expect(shouldAutoEngageOnBoardChaseView('walk_to_stop', 'in_transit', 'elizabeth-line')).toBe(true);
+    expect(shouldAutoEngageOnBoardChaseView('in_transit', 'in_transit', 'tube')).toBe(false);
+    expect(shouldAutoEngageOnBoardChaseView('walking_leg', 'walking_leg', 'walking')).toBe(false);
+  });
+
+  it('auto-engages default 3D chase follow view when boarding a bus or train in WaylineStore', () => {
+    const leg = makeLeg({ mode: 'tube' });
+    const journey: Journey = {
+      id: 'j-board-chase',
+      origin: leg.startLocation,
+      destination: leg.endLocation,
+      departureTime: leg.departureTime,
+      estimatedArrivalTime: leg.arrivalTime,
+      estimatedDurationMinutes: 10,
+      walkingDurationMinutes: 0,
+      walkingDistanceMetres: 0,
+      changesCount: 0,
+      legs: [leg],
+      geometry: leg.geometry,
+      disruptions: [],
+      recommendationReasons: ['Fastest'],
+      primaryReason: 'Fastest',
+      score: 10,
+      isBlocked: false,
+      hasUncertainStops: false,
+      stepFreeCompliant: true,
+      accessibilityNotes: [],
+      freshness: {
+        fetchedAt: '2026-12-25T01:00:00Z',
+        lineStatusCheckedAt: '2026-12-25T01:00:00Z',
+        stopStatusCheckedAt: '2026-12-25T01:00:00Z',
+        isCached: false,
+        isOfflineFallback: false,
+        hasIncompleteDisruptionData: false,
+      },
+    };
+
+    const store = useWaylineStore.getState();
+    store.setPlannedResults({ recommended: journey, alternatives: [] });
+    store.startActiveJourney(false);
+    // Simulate user panning away, expanding sheet, and switching to 2D while waiting at the platform
+    useWaylineStore.setState((s) => ({
+      followUser: false,
+      activeExpanded: true,
+      settings: { ...s.settings, mapMode: '2d' },
+    }));
+    const prevTick = useWaylineStore.getState().recenterTick;
+
+    // Tap "On board" -> must engage 3D rear-top chase default cleanly
+    useWaylineStore.getState().confirmJourneyAction('boarded_service');
+    const after = useWaylineStore.getState();
+    expect(after.activeSession?.progress.phase).toBe('in_transit');
+    expect(after.followUser).toBe(true);
+    expect(after.activeExpanded).toBe(false);
+    expect(after.settings.mapMode).toBe('3d');
+    expect(after.recenterTick).toBeGreaterThan(prevTick);
   });
 
   it('uses real GPS on rail only when accurate (<=45m), fresh (<=20s), and in-corridor (<=180m); falls back to honest underground estimate clamped to [0.03, 0.96]', () => {

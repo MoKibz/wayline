@@ -139,6 +139,21 @@ export function capMapBottomPaddingPx(
   return Math.min(raw, Math.round(viewportHeightPx * maxFraction));
 }
 
+/**
+ * Computes bottom-anchored drawer height from fixed-bottom-edge coordinates
+ * so growing/shrinking the sheet upward never causes feedback oscillation.
+ */
+export function computeInvariantSlideHeightPx(
+  startDrawerPx: number,
+  startFixedBottomDistPx: number,
+  currentFixedBottomDistPx: number,
+  maxDrawerPx: number
+): number {
+  if (maxDrawerPx <= 0) return 0;
+  const deltaUp = currentFixedBottomDistPx - startFixedBottomDistPx;
+  return Math.max(0, Math.min(maxDrawerPx, startDrawerPx + deltaUp));
+}
+
 export function formatStopDisplayName(stop?: Partial<Stop> | null): string {
   if (!stop) return 'Stop';
   const rawName = (stop.commonName || stop.name || 'Stop')

@@ -286,7 +286,14 @@ data class RerouteNotice(
   val timeDelta: String? = null,
   val previousJourney: JourneyModel? = null,
   val replacementJourney: JourneyModel? = null,
-  val wasBlocking: Boolean = false
+  val wasBlocking: Boolean = false,
+  val previousLegIndex: Int? = null,
+  val previousPhase: TripPhase? = null,
+  val previousProgressFraction: Float? = null,
+  val previousRemainingMetres: Int? = null,
+  val previousRemainingStops: Int? = null,
+  val previousBoardedAtMs: Long? = null,
+  val previousConfirmedStopIndex: Int? = null
 )
 
 @Serializable

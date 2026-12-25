@@ -35,6 +35,7 @@ export function SettingsAndSavedDialog({
   onUpdateSettings,
   onRequestGps,
   onEditSavedSlot,
+  onSelectSavedPlace,
   onRemoveSavedPlace,
   onRepeatHistory,
   onDeleteHistory,
@@ -55,6 +56,7 @@ export function SettingsAndSavedDialog({
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onRequestGps: () => void;
   onEditSavedSlot: (cat: SavedPlaceCategory) => void;
+  onSelectSavedPlace: (place: SavedPlace) => void;
   onRemoveSavedPlace: (id: string) => void;
   onRepeatHistory: (entry: JourneyHistoryEntry) => void;
   onDeleteHistory: (id: string) => void;
@@ -227,9 +229,16 @@ export function SettingsAndSavedDialog({
                 key={sp.id}
                 className="flex items-center justify-between rounded-xl bg-[var(--wl-surface-subtle)] px-3 py-2"
               >
-                <span className="truncate text-sm font-medium text-[var(--wl-text)]">
-                  {sp.location.name}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectSavedPlace(sp)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <div className="truncate text-sm font-medium text-[var(--wl-text)]">
+                    {sp.location.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--wl-muted)]">Tap to route here</div>
+                </button>
                 <button
                   type="button"
                   onClick={() => onRemoveSavedPlace(sp.id)}

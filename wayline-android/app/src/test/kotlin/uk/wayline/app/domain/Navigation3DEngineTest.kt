@@ -131,7 +131,7 @@ class Navigation3DEngineTest {
   }
 
   @Test
-  fun enforces60DegreeMaxTiltAcrossAllModesAndZeroIn2D() {
+  fun enforcesUnified60DegreeRearTopChaseViewAcrossAllOnBoardTransitModesAndZeroIn2D() {
     val pose = ActiveVehiclePose(
       point = GeoPoint(51.5152, -0.1419),
       bearingDeg = 45.0,
@@ -149,15 +149,22 @@ class Navigation3DEngineTest {
     assertEquals(17.4, walk.zoom, 0.01)
     assertEquals(24.0, walk.leadMetres, 0.01)
 
-    val bus = Navigation3DEngine.computeChaseCamera(pose, TransportMode.BUS, TripPhase.ON_BOARD, true, null, null, false)
-    assertEquals(60.0, bus.tilt, 0.01)
-    assertEquals(16.6, bus.zoom, 0.01)
-    assertEquals(52.0, bus.leadMetres, 0.01)
-
-    val tube = Navigation3DEngine.computeChaseCamera(pose, TransportMode.TUBE, TripPhase.ON_BOARD, true, null, null, false)
-    assertEquals(58.0, tube.tilt, 0.01)
-    assertEquals(15.6, tube.zoom, 0.01)
-    assertEquals(125.0, tube.leadMetres, 0.01)
+    val transitModes = listOf(
+      TransportMode.BUS,
+      TransportMode.TUBE,
+      TransportMode.ELIZABETH,
+      TransportMode.OVERGROUND,
+      TransportMode.DLR,
+      TransportMode.TRAM,
+      TransportMode.RAIL,
+    )
+    transitModes.forEach { mode ->
+      val cam = Navigation3DEngine.computeChaseCamera(pose, mode, TripPhase.ON_BOARD, true, null, null, false)
+      assertEquals("Tilt for $mode", 60.0, cam.tilt, 0.01)
+      assertEquals("Zoom for $mode", 16.6, cam.zoom, 0.01)
+      assertEquals("Lead for $mode", 52.0, cam.leadMetres, 0.01)
+      assertEquals("Bearing for $mode", 45.0, cam.bearing, 0.01)
+    }
 
     val wait = Navigation3DEngine.computeChaseCamera(pose, TransportMode.BUS, TripPhase.AT_STOP, true, null, null, false)
     assertEquals(54.0, wait.tilt, 0.01)
@@ -167,6 +174,13 @@ class Navigation3DEngineTest {
     assertEquals(0.0, flat.tilt, 0.01)
     assertEquals(0.0, flat.bearing, 0.01)
     assertEquals(0.0, flat.leadMetres, 0.01)
+
+    // Auto-engage helper fires strictly when entering ON_BOARD on any bus or train
+    assertTrue(Navigation3DEngine.shouldAutoEngageOnBoardChaseView(TripPhase.AT_STOP, TripPhase.ON_BOARD, TransportMode.BUS))
+    assertTrue(Navigation3DEngine.shouldAutoEngageOnBoardChaseView(TripPhase.AT_STOP, TripPhase.ON_BOARD, TransportMode.TUBE))
+    assertTrue(Navigation3DEngine.shouldAutoEngageOnBoardChaseView(TripPhase.WALKING, TripPhase.ON_BOARD, TransportMode.ELIZABETH))
+    assertFalse(Navigation3DEngine.shouldAutoEngageOnBoardChaseView(TripPhase.ON_BOARD, TripPhase.ON_BOARD, TransportMode.TUBE))
+    assertFalse(Navigation3DEngine.shouldAutoEngageOnBoardChaseView(TripPhase.WALKING, TripPhase.WALKING, TransportMode.WALK))
   }
 
   @Test

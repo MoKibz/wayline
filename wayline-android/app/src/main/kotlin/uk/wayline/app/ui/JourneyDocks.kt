@@ -7,6 +7,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -27,9 +28,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +75,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,9 +86,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -95,10 +98,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import uk.wayline.app.domain.ActiveTripState
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.Navigation3DEngine
@@ -121,16 +126,21 @@ import uk.wayline.app.ui.theme.StatusClear
 import uk.wayline.app.ui.theme.StatusWarn
 
 /**
- * Interactive solid bottom sheet with TRUE live finger-tracking vertical slide-up / slide-down physics:
- * - Drag vertically anywhere on the grabber handle OR top summary zone to slide the drawer in real time.
- * - Pull down inside the stops list when scrolled to top to smoothly collapse back down.
- * - Velocity + threshold snap using TransitEngine.resolveSheetSnapExpanded.
+ * Interactive solid bottom sheet with glitch-free 120fps finger-tracking vertical slide physics:
+ * - Single Animatable<Float> source of truth (zero dual-state teleport jump on release).
+ * - Fixed-bottom-edge invariant coordinate tracking (size.height - touchY) eliminates moving-node
+ *   oscillation when a bottom-anchored card grows upward under the user's finger.
+ * - Custom Layout measures drawer content once against maxPx and smoothly clips visible height
+ *   with zero 60fps re-measurement thrash or short-route deadzone.
+ * - Supports sliding up/down on the grabber handle + top header AND pulling down from the top of
+ *   the stops list when scrolled to 0.
  */
 @Composable
 private fun DraggableSheetSurface(
   expanded: Boolean,
   expandedMaxHeight: Dp,
   onSetExpanded: (Boolean) -> Unit,
+  onDraggingChanged: (Boolean) -> Unit = {},
   dragHeaderContent: @Composable ColumnScope.() -> Unit,
   expandableContent: @Composable ColumnScope.(ScrollState) -> Unit,
   footerContent: @Composable ColumnScope.() -> Unit
@@ -138,41 +148,52 @@ private fun DraggableSheetSurface(
   val palette = LocalWaylinePalette.current
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
+  val scope = rememberCoroutineScope()
   val scrollState = rememberScrollState()
   val maxPx = with(density) { expandedMaxHeight.toPx().coerceAtLeast(1f) }
 
   var isDragging by remember { mutableStateOf(false) }
-  var dragHeightPx by remember { mutableFloatStateOf(if (expanded) maxPx else 0f) }
-  var renderedDrawerPx by remember { mutableFloatStateOf(0f) }
+  var headerZoneHeightPx by remember { mutableIntStateOf(0) }
+  var naturalDrawerPx by remember { mutableFloatStateOf(maxPx) }
+  val drawerHeightPx = remember { Animatable(if (expanded) maxPx else 0f) }
+  var lastHandledExpanded by remember { mutableStateOf(expanded) }
 
-  LaunchedEffect(expanded, maxPx) {
-    if (!isDragging) {
-      dragHeightPx = if (expanded) {
-        renderedDrawerPx.takeIf { it > 20f }?.let { min(maxPx, it) } ?: maxPx
-      } else {
-        0f
+  val latestExpanded by rememberUpdatedState(expanded)
+  val latestMaxPx by rememberUpdatedState(maxPx)
+  val latestOnSetExpanded by rememberUpdatedState(onSetExpanded)
+  val latestOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
+
+  val settledOpenTargetPx = naturalDrawerPx.coerceIn(1f, maxPx)
+
+  // Animate smoothly when toggled externally (Stops / Hide button or system Back)
+  LaunchedEffect(expanded) {
+    if (expanded != lastHandledExpanded) {
+      lastHandledExpanded = expanded
+      if (!isDragging) {
+        val goal = if (expanded) naturalDrawerPx.coerceIn(1f, maxPx) else 0f
+        drawerHeightPx.animateTo(
+          targetValue = goal,
+          animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+          )
+        )
       }
     }
   }
 
-  val animatedDrawerHeightDp by animateDpAsState(
-    targetValue = if (expanded) expandedMaxHeight else 0.dp,
-    animationSpec = spring(
-      dampingRatio = 0.86f,
-      stiffness = Spring.StiffnessMediumLow
-    ),
-    label = "sheet_drawer_height"
-  )
-
-  val currentDrawerHeightDp: Dp = if (isDragging) {
-    with(density) { dragHeightPx.coerceIn(0f, maxPx).toDp() }
-  } else {
-    animatedDrawerHeightDp
+  // Keep settled open height synced if route content height changes while expanded
+  LaunchedEffect(settledOpenTargetPx) {
+    if (expanded && !isDragging && !drawerHeightPx.isRunning) {
+      if (abs(drawerHeightPx.value - settledOpenTargetPx) > 1f) {
+        drawerHeightPx.snapTo(settledOpenTargetPx)
+      }
+    }
   }
 
   val handleWidth by animateDpAsState(
     targetValue = if (isDragging) 54.dp else 42.dp,
-    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
     label = "grabber_width"
   )
   val handleColor by animateColorAsState(
@@ -181,51 +202,108 @@ private fun DraggableSheetSurface(
     label = "grabber_color"
   )
 
-  val draggableState = rememberDraggableState { deltaY ->
-    // Sliding finger UP produces negative deltaY -> increases drawer height 1:1
-    val upperBound = if (expanded && renderedDrawerPx > 20f) min(maxPx, renderedDrawerPx) else maxPx
-    dragHeightPx = (dragHeightPx - deltaY).coerceIn(0f, upperBound.coerceAtLeast(maxPx))
-  }
-
-  val nestedPullToCollapse = remember(expanded, maxPx, scrollState) {
-    object : NestedScrollConnection {
-      override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (source != NestedScrollSource.UserInput) return Offset.Zero
-        if (isDragging) {
-          dragHeightPx = (dragHeightPx - available.y).coerceIn(0f, maxPx)
-          return Offset(0f, available.y)
-        }
-        // Pull down at the very top of the expanded scroll list -> begin sliding sheet closed
-        if (expanded && scrollState.value == 0 && available.y > 0f) {
-          isDragging = true
-          val startH = renderedDrawerPx.takeIf { it > 20f }?.let { min(maxPx, it) } ?: maxPx
-          dragHeightPx = (startH - available.y).coerceIn(0f, maxPx)
-          return Offset(0f, available.y)
-        }
-        return Offset.Zero
-      }
-
-      override suspend fun onPreFling(available: Velocity): Velocity {
-        if (!isDragging) return Velocity.Zero
-        val snapMax = if (expanded && renderedDrawerPx > 20f) min(maxPx, renderedDrawerPx) else maxPx
-        val target = TransitEngine.resolveSheetSnapExpanded(
-          wasExpanded = expanded,
-          currentHeightPx = dragHeightPx,
-          maxHeightPx = snapMax,
-          velocityPxPerSec = available.y
-        )
-        isDragging = false
-        if (target != expanded) {
-          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        onSetExpanded(target)
-        return available
-      }
-    }
-  }
-
   Surface(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .pointerInput(scrollState) {
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+          val topZoneLimit = (headerZoneHeightPx.takeIf { it > 0 } ?: 160) + 18f
+          val startedInHeader = down.position.y <= topZoneLimit
+          val canPullDownFromList = !startedInHeader && latestExpanded && scrollState.value == 0
+          if (!startedInHeader && !canPullDownFromList) return@awaitEachGesture
+
+          val pointerId = down.id
+          val startX = down.position.x
+          val startFixedBottom = size.height - down.position.y
+          val touchSlop = viewConfiguration.touchSlop
+          val velocityTracker = VelocityTracker()
+          velocityTracker.addPosition(down.uptimeMillis, Offset(0f, -startFixedBottom))
+
+          var claimed = false
+          var startDrawerPx = 0f
+          var anchorFixedBottom = startFixedBottom
+          var effectiveMaxPx = naturalDrawerPx.coerceIn(1f, latestMaxPx)
+
+          while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+            if (!change.pressed) {
+              if (claimed) {
+                change.consume()
+                val velocityY = velocityTracker.calculateVelocity().y
+                val wasExpanded = latestExpanded
+                val targetExpanded = TransitEngine.resolveSheetSnapExpanded(
+                  wasExpanded = wasExpanded,
+                  currentHeightPx = drawerHeightPx.value,
+                  maxHeightPx = effectiveMaxPx,
+                  velocityPxPerSec = velocityY
+                )
+                lastHandledExpanded = targetExpanded
+                isDragging = false
+                latestOnDraggingChanged(false)
+                if (targetExpanded != wasExpanded) {
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                latestOnSetExpanded(targetExpanded)
+                val goalPx = if (targetExpanded) effectiveMaxPx else 0f
+                scope.launch {
+                  drawerHeightPx.animateTo(
+                    targetValue = goalPx,
+                    initialVelocity = (-velocityY).coerceIn(-3500f, 3500f),
+                    animationSpec = spring(
+                      dampingRatio = Spring.DampingRatioNoBouncy,
+                      stiffness = Spring.StiffnessMediumLow
+                    )
+                  )
+                }
+              }
+              break
+            }
+
+            val curFixedBottom = size.height - change.position.y
+            val deltaUpFromStart = curFixedBottom - startFixedBottom
+            val deltaX = change.position.x - startX
+            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, -curFixedBottom))
+
+            if (!claimed) {
+              if (abs(deltaX) > touchSlop && abs(deltaX) > abs(deltaUpFromStart)) {
+                // Horizontal swipe (e.g. scrolling mode pills) -> abort sheet drag cleanly
+                break
+              }
+              if (abs(deltaUpFromStart) > touchSlop) {
+                if (!startedInHeader && deltaUpFromStart > 0f) {
+                  // Dragging upward inside expanded stops list -> let verticalScroll scroll down
+                  break
+                }
+                claimed = true
+                isDragging = true
+                latestOnDraggingChanged(true)
+                effectiveMaxPx = naturalDrawerPx.coerceIn(1f, latestMaxPx)
+                startDrawerPx = drawerHeightPx.value.coerceIn(0f, effectiveMaxPx)
+                anchorFixedBottom = curFixedBottom
+                change.consume()
+              }
+            } else {
+              val nextPx = TransitEngine.computeInvariantSlideHeightPx(
+                startDrawerPx = startDrawerPx,
+                startFixedBottomDistPx = anchorFixedBottom,
+                currentFixedBottomDistPx = curFixedBottom,
+                maxDrawerPx = effectiveMaxPx
+              )
+              scope.launch {
+                drawerHeightPx.snapTo(nextPx)
+              }
+              change.consume()
+            }
+          }
+
+          if (claimed && isDragging) {
+            isDragging = false
+            latestOnDraggingChanged(false)
+          }
+        }
+      },
     shape = RoundedCornerShape(26.dp),
     color = palette.sheet,
     border = BorderStroke(1.dp, palette.hairline),
@@ -237,37 +315,11 @@ private fun DraggableSheetSurface(
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-      // Top slide gesture zone: pure grabber pill + top header (no click-vs-drag clash)
+      // Top slide gesture zone: grabber pill + top summary header
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .draggable(
-            state = draggableState,
-            orientation = Orientation.Vertical,
-            onDragStarted = {
-              isDragging = true
-              dragHeightPx = if (expanded) {
-                renderedDrawerPx.takeIf { it > 20f }?.let { min(maxPx, it) }
-                  ?: with(density) { currentDrawerHeightDp.toPx() }
-              } else {
-                with(density) { currentDrawerHeightDp.toPx() }
-              }
-            },
-            onDragStopped = { velocity ->
-              val snapMax = if (expanded && renderedDrawerPx > 20f) min(maxPx, renderedDrawerPx) else maxPx
-              val target = TransitEngine.resolveSheetSnapExpanded(
-                wasExpanded = expanded,
-                currentHeightPx = dragHeightPx,
-                maxHeightPx = snapMax,
-                velocityPxPerSec = velocity
-              )
-              isDragging = false
-              if (target != expanded) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              }
-              onSetExpanded(target)
-            }
-          ),
+          .onSizeChanged { headerZoneHeightPx = it.height },
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
         Box(
@@ -291,28 +343,33 @@ private fun DraggableSheetSurface(
         dragHeaderContent()
       }
 
-      // Live finger-following expandable stops / arrivals viewport
-      if (currentDrawerHeightDp > 1.dp) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = currentDrawerHeightDp)
-            .clipToBounds()
-            .nestedScroll(nestedPullToCollapse)
-            .onSizeChanged { size ->
-              if (!isDragging && expanded && size.height > 0) {
-                renderedDrawerPx = size.height.toFloat()
-              }
-            }
-        ) {
+      // Single-measure zero-thrash clipped collapsible drawer (never teleports on close!)
+      Layout(
+        content = {
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .verticalScroll(scrollState)
+              .verticalScroll(scrollState, enabled = expanded && !isDragging)
               .padding(vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
           ) {
             expandableContent(scrollState)
+          }
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .clipToBounds()
+      ) { measurables, constraints ->
+        val maxDrawerInt = maxPx.roundToInt().coerceAtLeast(1)
+        val placeable = measurables.first().measure(
+          constraints.copy(minHeight = 0, maxHeight = maxDrawerInt)
+        )
+        val naturalH = placeable.height.coerceIn(1, maxDrawerInt)
+        naturalDrawerPx = naturalH.toFloat()
+        val visibleH = drawerHeightPx.value.roundToInt().coerceIn(0, naturalH)
+        layout(constraints.maxWidth, visibleH) {
+          if (visibleH > 0) {
+            placeable.placeRelative(0, 0)
           }
         }
       }
@@ -335,8 +392,10 @@ internal fun RoutePreviewDock(
   spineExpanded: Boolean,
   expandedMaxHeight: Dp,
   onBack: () -> Unit,
+  onEditSchedule: () -> Unit = onBack,
   onSetExpanded: (Boolean) -> Unit,
   onToggleSpine: () -> Unit,
+  onDraggingChanged: (Boolean) -> Unit = {},
   onReplay: () -> Unit,
   onOpenAlternatives: () -> Unit,
   onStart: () -> Unit
@@ -354,6 +413,7 @@ internal fun RoutePreviewDock(
     expanded = spineExpanded,
     expandedMaxHeight = expandedMaxHeight,
     onSetExpanded = onSetExpanded,
+    onDraggingChanged = onDraggingChanged,
     dragHeaderContent = {
       // TIER 1: Back + Primary Duration & Arrival Time + Replay (zero overflow on 360dp phones!)
       Row(
@@ -460,7 +520,7 @@ internal fun RoutePreviewDock(
             modifier = Modifier
               .clip(RoundedCornerShape(9.dp))
               .background(palette.gpsSurface)
-              .waylineTactileClick(onClick = onBack)
+              .waylineTactileClick(onClick = onEditSchedule)
               .padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -681,6 +741,7 @@ internal fun ActiveTurnHud(
   hasAlternatives: Boolean,
   onSetExpanded: (Boolean) -> Unit,
   onToggleExpanded: () -> Unit,
+  onDraggingChanged: (Boolean) -> Unit = {},
   onAdvance: () -> Unit,
   onSyncStop: (Int) -> Unit,
   onReroute: () -> Unit,
@@ -772,6 +833,7 @@ internal fun ActiveTurnHud(
     expanded = expanded,
     expandedMaxHeight = expandedMaxHeight,
     onSetExpanded = onSetExpanded,
+    onDraggingChanged = onDraggingChanged,
     dragHeaderContent = {
       // Actionable Reroute / Disruption Recovery Panel
       AnimatedVisibility(
@@ -1277,7 +1339,7 @@ internal fun ArrivedMinimalCard(
   onDone: () -> Unit
 ) {
   val palette = LocalWaylinePalette.current
-  var savedSlot by remember { mutableStateOf<SavedSlot?>(null) }
+  var savedSlots by remember { mutableStateOf(setOf<SavedSlot>()) }
   var appeared by remember { mutableStateOf(reducedMotion) }
 
   LaunchedEffect(Unit) {
@@ -1352,8 +1414,8 @@ internal fun ArrivedMinimalCard(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-          text = "${minutes}m",
-          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          text = "$minutes min trip",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
           color = palette.subtle
         )
       }
@@ -1370,7 +1432,7 @@ internal fun ArrivedMinimalCard(
           SavedSlot.WORK to "Work",
           SavedSlot.CUSTOM to "Save"
         ).forEach { (slot, label) ->
-          val active = savedSlot == slot
+          val active = slot in savedSlots
           val chipBg by animateColorAsState(
             targetValue = if (active) palette.clearSurface else palette.elevated,
             animationSpec = tween(200),
@@ -1382,7 +1444,7 @@ internal fun ArrivedMinimalCard(
               .clip(RoundedCornerShape(12.dp))
               .background(chipBg)
               .waylineTactileClick {
-                savedSlot = slot
+                savedSlots = savedSlots + slot
                 onSaveSlot(slot)
               }
               .padding(horizontal = 14.dp),

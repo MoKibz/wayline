@@ -234,6 +234,21 @@ object TransitEngine {
     return min(raw, cap)
   }
 
+  /**
+   * Computes bottom-anchored drawer height from fixed-bottom-edge coordinates
+   * (size.height - touchY), eliminating moving-node coordinate oscillation.
+   */
+  fun computeInvariantSlideHeightPx(
+    startDrawerPx: Float,
+    startFixedBottomDistPx: Float,
+    currentFixedBottomDistPx: Float,
+    maxDrawerPx: Float
+  ): Float {
+    if (maxDrawerPx <= 0f) return 0f
+    val deltaUp = currentFixedBottomDistPx - startFixedBottomDistPx
+    return (startDrawerPx + deltaUp).coerceIn(0f, maxDrawerPx)
+  }
+
   fun formatCoord5(value: Double): String = String.format(Locale.ROOT, "%.5f", value)
 
   fun formatCoord6(value: Double): String = String.format(Locale.ROOT, "%.6f", value)

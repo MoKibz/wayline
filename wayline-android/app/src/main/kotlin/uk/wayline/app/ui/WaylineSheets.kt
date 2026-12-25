@@ -492,6 +492,7 @@ internal fun SavedAndSettingsSheet(
   onEditSlot: (SavedSlot) -> Unit,
   onRequestLocation: () -> Unit,
   onRepeatTrip: (uk.wayline.app.domain.RecentTripModel) -> Unit,
+  onSelectSavedPlace: (PlaceItem) -> Unit,
   onDeleteSaved: (String) -> Unit,
   onDeleteRecent: (String) -> Unit,
   onWipeData: () -> Unit
@@ -692,18 +693,25 @@ internal fun SavedAndSettingsSheet(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(palette.elevated)
+            .clickable { onSelectSavedPlace(sp.place) }
             .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text(
-            text = sp.place.name,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = palette.text,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = sp.place.name,
+              style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+              color = palette.text,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            Text(
+              text = "Tap to route here",
+              style = MaterialTheme.typography.labelSmall,
+              color = palette.subtle
+            )
+          }
           Box(
             modifier = Modifier
               .size(40.dp)

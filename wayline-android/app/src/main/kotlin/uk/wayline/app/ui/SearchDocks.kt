@@ -339,6 +339,7 @@ private fun QuickSlotChip(icon: ImageVector, label: String, onClick: () -> Unit)
 internal fun SearchDockSheet(
   state: WaylineUiState,
   maxResultsHeight: Dp,
+  initialShowSchedule: Boolean = false,
   onBack: () -> Unit,
   onFocusField: (SearchField) -> Unit,
   onQueryChange: (SearchField, String) -> Unit,
@@ -354,7 +355,7 @@ internal fun SearchDockSheet(
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val destFocusRequester = remember { FocusRequester() }
-  var showSchedulePanel by remember { mutableStateOf(false) }
+  var showSchedulePanel by remember(initialShowSchedule) { mutableStateOf(initialShowSchedule) }
 
   LaunchedEffect(state.editingOrigin) {
     if (!state.editingOrigin) {
@@ -908,7 +909,12 @@ internal fun SearchDockSheet(
             }
           }
         }
-      } else if (state.pendingSaveSlot == null && state.origin != null && state.destination != null) {
+      } else if (
+        state.pendingSaveSlot == null &&
+        !state.isSearching &&
+        (state.origin != null || state.originText.trim().length >= 2) &&
+        (state.destination != null || state.destinationText.trim().length >= 2)
+      ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -936,6 +942,17 @@ internal fun SearchDockSheet(
             color = palette.primaryActionText
           )
         }
+      } else if (
+        state.pendingSaveSlot != null &&
+        !state.isSearching &&
+        state.destinationText.trim().length >= 3
+      ) {
+        Text(
+          text = "No matching London stops found. Try a station name or postcode.",
+          style = MaterialTheme.typography.labelMedium,
+          color = palette.subtle,
+          modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+        )
       }
     }
   }

@@ -366,25 +366,27 @@ fun LondonMapCanvas(
       upload3DExtrusionScene(style, scene)
 
       if (allowCamera && followUser) {
+        val modeKey = "${trip.journey.id}:${trip.legIndex}:${trip.phase}:$recenterTrigger"
+        val snapNow = chaseState.lastCamKey != modeKey
+
         val cam = Navigation3DEngine.computeChaseCamera(
           pose = pose,
           mode = leg.mode,
           phase = trip.phase,
           is3D = true,
           compassHeadingDeg = currentHeading?.toDouble(),
-          previousBearingDeg = chaseState.chaseBearingDeg,
+          previousBearingDeg = if (snapNow) null else chaseState.chaseBearingDeg,
           isStationary = leg.mode == TransportMode.WALK && currentHeading != null
         )
         chaseState.chaseBearingDeg = cam.bearing
 
-        val modeKey = "${trip.journey.id}:${trip.legIndex}:${trip.phase}:$recenterTrigger"
         val prevCenter = chaseState.lastCamCenter
         val distShift = prevCenter?.let { TransitEngine.haversineMetres(it, cam.center) } ?: 999
         val bearingShift = chaseState.lastCamBearing?.let {
           abs(Navigation3DEngine.shortestAngleDeltaDeg(it, cam.bearing))
         } ?: 999.0
 
-        if (chaseState.lastCamKey != modeKey || distShift > 4 || bearingShift > 4.0) {
+        if (snapNow || distShift > 4 || bearingShift > 4.0) {
           chaseState.lastCamKey = modeKey
           chaseState.lastCamCenter = cam.center
           chaseState.lastCamBearing = cam.bearing
@@ -1390,7 +1392,7 @@ private fun applyXRayVisualMode(
         fillExtrusionOpacity(
           when {
             !is3D -> literal(0f)
-            isXRay -> literal(0.24f)
+            isXRay -> literal(0.38f)
             else -> interpolate(linear(), zoom(), stop(13.3f, 0f), stop(14.1f, 0.85f))
           }
         )

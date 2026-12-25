@@ -116,6 +116,7 @@ data class WaylineUiState(
   val originDisambig: List<PlaceItem> = emptyList(),
   val destDisambig: List<PlaceItem> = emptyList(),
   val pendingSaveSlot: SavedSlot? = null,
+  val openScheduleOnSearch: Boolean = false,
 
   // Planned route & expandable cards
   val recommended: JourneyModel? = null,
@@ -616,7 +617,20 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         return
       }
 
-      _state.update { it.copy(activeTrip = enrichedTrip) }
+      val enteredOnBoard = Navigation3DEngine.shouldAutoEngageOnBoardChaseView(
+        prevPhase = trip.phase,
+        nextPhase = enrichedTrip.phase,
+        mode = enrichedTrip.currentLeg?.mode ?: TransportMode.WALK
+      )
+      _state.update { s ->
+        s.copy(
+          activeTrip = enrichedTrip,
+          is3D = if (enteredOnBoard) true else s.is3D,
+          followUser = if (enteredOnBoard) true else s.followUser,
+          activeExpanded = if (enteredOnBoard) false else s.activeExpanded,
+          recenterTick = if (enteredOnBoard) s.recenterTick + 1 else s.recenterTick
+        )
+      }
       syncTripNotification(enrichedTrip)
 
       if (decision.approachingAlightAlert) {
@@ -726,13 +740,28 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
   fun revertRerouteToPrevious() {
     val trip = _state.value.activeTrip ?: return
-    val prevJourney = trip.rerouteNotice?.previousJourney
+    val notice = trip.rerouteNotice
+    val prevJourney = notice?.previousJourney
     if (prevJourney == null) {
       dismissRerouteNotice()
       return
     }
+    val restoredIdx = (notice.previousLegIndex ?: 0).coerceIn(0, (prevJourney.legs.size - 1).coerceAtLeast(0))
+    val restoredLeg = prevJourney.legs.getOrNull(restoredIdx)
+    val restoredPhase = notice.previousPhase
+      ?: if (restoredLeg?.mode?.isTransit == true) TripPhase.AT_STOP else TripPhase.WALKING
     val restored = trip.copy(
       journey = prevJourney,
+      legIndex = restoredIdx,
+      phase = restoredPhase,
+      travelledLegPath = emptyList(),
+      remainingLegPath = restoredLeg?.path.orEmpty(),
+      liveRemainingLegMetres = notice.previousRemainingMetres ?: restoredLeg?.distanceMetres,
+      liveRemainingStops = notice.previousRemainingStops
+        ?: if (restoredLeg?.mode?.isTransit == true) restoredLeg.intermediateStops.size + 1 else null,
+      legProgressFraction = notice.previousProgressFraction ?: 0f,
+      legBoardedAtMs = notice.previousBoardedAtMs,
+      confirmedStopIndex = notice.previousConfirmedStopIndex,
       previousMutedPath = emptyList(),
       rerouteBanner = null,
       rerouteNotice = null
@@ -744,6 +773,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       )
     }
     syncTripNotification(restored)
+    ensureUndergroundTicker()
   }
 
   fun setSchedule(mode: DepartureMode, date: String? = null, time: String? = null) {
@@ -935,7 +965,11 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun openSearch(focusField: SearchField = SearchField.DESTINATION, saveForSlot: SavedSlot? = null) {
+  fun openSearch(
+    focusField: SearchField = SearchField.DESTINATION,
+    saveForSlot: SavedSlot? = null,
+    openSchedule: Boolean = false
+  ) {
     _state.update { s ->
       val needsOriginInput = s.origin == null && saveForSlot == null
       s.copy(
@@ -944,9 +978,47 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         editingOrigin = s.editingOrigin || needsOriginInput,
         activeField = if (saveForSlot != null) SearchField.DESTINATION else if (needsOriginInput && focusField == SearchField.ORIGIN) SearchField.ORIGIN else focusField,
         pendingSaveSlot = saveForSlot,
+        openScheduleOnSearch = openSchedule,
         suggestions = emptyList(),
         errorToast = null
       )
+    }
+  }
+
+  fun closeSearch() {
+    searchJob?.cancel()
+    val s = _state.value
+    if (s.recommended != null && s.pendingSaveSlot == null) {
+      _state.update {
+        it.copy(
+          surface = DockSurface.PREVIEW,
+          pendingSaveSlot = null,
+          openScheduleOnSearch = false,
+          suggestions = emptyList(),
+          originDisambig = emptyList(),
+          destDisambig = emptyList(),
+          errorToast = null
+        )
+      }
+    } else {
+      backToIdle()
+    }
+  }
+
+  fun routeToSavedPlace(place: PlaceItem) {
+    _state.update {
+      it.copy(
+        overlay = OverlaySheet.NONE,
+        destination = place,
+        destinationText = place.name,
+        suggestions = emptyList(),
+        errorToast = null
+      )
+    }
+    if (_state.value.origin != null) {
+      planCurrentRoute()
+    } else {
+      openSearch(SearchField.ORIGIN)
     }
   }
 
@@ -974,6 +1046,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         activeExpanded = false,
         showEndTripConfirm = false,
         pendingSaveSlot = null,
+        openScheduleOnSearch = false,
         departureMode = DepartureMode.NOW,
         scheduleDate = null,
         scheduleTime = null,
@@ -1283,6 +1356,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
           overlay = OverlaySheet.NONE
         )
       }
+      syncTripNotification(base)
+      ensureUndergroundTicker()
       fetchArrivalsForCurrentStopIfNeeded()
     } else {
       _state.update {
@@ -1472,7 +1547,20 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
           rerouteNotice = null,
           offRouteStrikes = 0
         )
-        _state.update { it.copy(activeTrip = boarded) }
+        val engageChase = Navigation3DEngine.shouldAutoEngageOnBoardChaseView(
+          prevPhase = trip.phase,
+          nextPhase = boarded.phase,
+          mode = boarded.currentLeg?.mode ?: TransportMode.WALK
+        )
+        _state.update { s ->
+          s.copy(
+            activeTrip = boarded,
+            is3D = if (engageChase) true else s.is3D,
+            followUser = if (engageChase) true else s.followUser,
+            activeExpanded = if (engageChase) false else s.activeExpanded,
+            recenterTick = if (engageChase) s.recenterTick + 1 else s.recenterTick
+          )
+        }
         syncTripNotification(boarded)
         ensureUndergroundTicker()
       }
@@ -1568,7 +1656,14 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
             timeDelta = diffStr,
             previousJourney = trip.journey,
             replacementJourney = candidate,
-            wasBlocking = trip.journey.isBlocked
+            wasBlocking = trip.journey.isBlocked,
+            previousLegIndex = trip.legIndex,
+            previousPhase = trip.phase,
+            previousProgressFraction = trip.legProgressFraction,
+            previousRemainingMetres = trip.liveRemainingLegMetres,
+            previousRemainingStops = trip.liveRemainingStops,
+            previousBoardedAtMs = trip.legBoardedAtMs,
+            previousConfirmedStopIndex = trip.confirmedStopIndex
           ),
           liveArrivals = emptyList(),
           liveGps = pt,
@@ -1634,7 +1729,20 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       is PlanOutcome.Success -> {
         val candidate = res.recommended
         val sameRoute = candidate.id == trip.journey.id
-        if (manual || (!sameRoute && (trip.journey.isBlocked || candidate.durationMinutes + 4 <= trip.remainingMinutes))) {
+        if (manual && sameRoute && !trip.journey.isBlocked) {
+          _state.update { s ->
+            s.copy(
+              activeTrip = s.activeTrip?.copy(
+                lastRerouteAtMs = now,
+                rerouteNotice = RerouteNotice(
+                  isFailure = false,
+                  headline = "Route is up to date",
+                  detail = "Your current route is still the best option right now."
+                )
+              )
+            )
+          }
+        } else if (manual || (!sameRoute && (trip.journey.isBlocked || candidate.durationMinutes + 4 <= trip.remainingMinutes))) {
           val first = candidate.legs.firstOrNull()
           val diff = candidate.durationMinutes - trip.remainingMinutes
           val diffTag = if (diff > 0) "+${diff}m" else "${diff}m"
@@ -1664,7 +1772,14 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
               timeDelta = diffTag,
               previousJourney = trip.journey,
               replacementJourney = candidate,
-              wasBlocking = trip.journey.isBlocked
+              wasBlocking = trip.journey.isBlocked,
+              previousLegIndex = trip.legIndex,
+              previousPhase = trip.phase,
+              previousProgressFraction = trip.legProgressFraction,
+              previousRemainingMetres = trip.liveRemainingLegMetres,
+              previousRemainingStops = trip.liveRemainingStops,
+              previousBoardedAtMs = trip.legBoardedAtMs,
+              previousConfirmedStopIndex = trip.confirmedStopIndex
             ),
             liveArrivals = emptyList(),
             offRouteStrikes = 0,

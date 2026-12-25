@@ -180,6 +180,11 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
 
   var topHudHeightPx by remember { mutableIntStateOf(0) }
   var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+  var isSheetDragging by remember { mutableStateOf(false) }
+
+  LaunchedEffect(state.surface) {
+    isSheetDragging = false
+  }
 
   // Foreground/background battery & quota lifecycle sync
   DisposableEffect(lifecycleOwner) {
@@ -238,6 +243,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       state.surface == DockSurface.ACTIVE_TRIP -> viewModel.requestEndTripConfirm()
       state.surface == DockSurface.PREVIEW && state.spineExpanded -> viewModel.setSpineExpanded(false)
       state.surface == DockSurface.PREVIEW -> viewModel.openSearch(SearchField.DESTINATION)
+      state.surface == DockSurface.SEARCH -> viewModel.closeSearch()
       else -> viewModel.backToIdle()
     }
   }
@@ -318,9 +324,9 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
         }
       }
 
-      // 3. RIGHT-EDGE VERTICAL MAP CONTROLS (smoothly fade/scale away when bottom card expands tall)
+      // 3. RIGHT-EDGE VERTICAL MAP CONTROLS (smoothly fade/scale away when bottom card expands or slides)
       AnimatedVisibility(
-        visible = !isCardExpandedTall,
+        visible = !isCardExpandedTall && !isSheetDragging,
         enter = if (state.reducedMotion) EnterTransition.None else fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
         exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
         modifier = Modifier
@@ -362,7 +368,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             Modifier.statusBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 10.dp)
           } else {
             Modifier
-              .onSizeChanged { bottomDockHeightPx = it.height }
+              .onSizeChanged { if (!isSheetDragging) bottomDockHeightPx = it.height }
               .navigationBarsPadding()
               .padding(horizontal = 12.dp, vertical = 10.dp)
           }
@@ -407,12 +413,6 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               )
           }
         },
-        modifier = Modifier.animateContentSize(
-          animationSpec = spring(
-            dampingRatio = 0.86f,
-            stiffness = Spring.StiffnessMediumLow
-          )
-        ),
         label = "wayline_dock"
       ) { surface ->
         when (surface) {
@@ -426,7 +426,8 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           DockSurface.SEARCH -> SearchDockSheet(
             state = state,
             maxResultsHeight = (screenHeightDp * 0.42f).coerceIn(200f, 380f).dp,
-            onBack = viewModel::backToIdle,
+            initialShowSchedule = state.openScheduleOnSearch,
+            onBack = viewModel::closeSearch,
             onFocusField = viewModel::focusSearchField,
             onQueryChange = viewModel::onSearchQueryChanged,
             onEnableOriginEdit = viewModel::enableOriginOverride,
@@ -456,8 +457,10 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               spineExpanded = state.spineExpanded,
               expandedMaxHeight = expandedDrawerMaxHeight,
               onBack = { viewModel.openSearch(SearchField.DESTINATION) },
+              onEditSchedule = { viewModel.openSearch(SearchField.DESTINATION, openSchedule = true) },
               onSetExpanded = viewModel::setSpineExpanded,
               onToggleSpine = viewModel::toggleSpineExpanded,
+              onDraggingChanged = { isSheetDragging = it },
               onReplay = viewModel::replayRoute,
               onOpenAlternatives = { viewModel.openOverlay(OverlaySheet.ALTERNATIVES) },
               onStart = viewModel::startActiveTrip
@@ -472,6 +475,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               hasAlternatives = state.alternatives.isNotEmpty(),
               onSetExpanded = viewModel::setActiveExpanded,
               onToggleExpanded = viewModel::toggleActiveExpanded,
+              onDraggingChanged = { isSheetDragging = it },
               onAdvance = viewModel::advanceTripStep,
               onSyncStop = viewModel::syncUndergroundStop,
               onReroute = viewModel::manualRerouteNow,
@@ -529,6 +533,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
               )
             },
             onRepeatTrip = viewModel::repeatTrip,
+            onSelectSavedPlace = viewModel::routeToSavedPlace,
             onDeleteSaved = viewModel::deleteSavedPlace,
             onDeleteRecent = viewModel::deleteRecentTrip,
             onWipeData = viewModel::wipePrivacyData

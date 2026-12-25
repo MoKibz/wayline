@@ -88,6 +88,16 @@ object Navigation3DEngine {
 
   fun isRailMode(mode: TransportMode): Boolean = mode in RAIL_MODES
 
+  /**
+   * Returns true on the exact transition into ON_BOARD for any bus, Tube, or rail mode,
+   * so the 3D rear-top chase view activates automatically as default without overriding later user pans/toggles.
+   */
+  fun shouldAutoEngageOnBoardChaseView(
+    prevPhase: TripPhase,
+    nextPhase: TripPhase,
+    mode: TransportMode
+  ): Boolean = prevPhase != TripPhase.ON_BOARD && nextPhase == TripPhase.ON_BOARD && mode.isTransit
+
   fun shouldUseXRayMode(
     is3D: Boolean,
     phase: TripPhase,
@@ -515,15 +525,11 @@ object Navigation3DEngine {
         tilt = 58.0
         leadMetres = 24.0
       }
-      mode == TransportMode.BUS -> {
+      else -> {
+        // Unified signature rear-top 3rd-person chase view for Bus, Tube, Elizabeth, Overground, DLR, Tram & Rail
         zoom = 16.6
         tilt = 60.0
         leadMetres = 52.0
-      }
-      else -> {
-        zoom = 15.6
-        tilt = 58.0
-        leadMetres = 125.0
       }
     }
 

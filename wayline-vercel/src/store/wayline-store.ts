@@ -4,6 +4,7 @@ import { classifyLondonCoverage, evaluateLiveGpsProgress } from '@/domain/geo';
 import {
   isRailMode,
   resolveActiveVehiclePose,
+  shouldAutoEngageOnBoardChaseView,
   splitPolylineByFraction,
 } from '@/domain/navigation-3d';
 import { applyManualConfirmation } from '@/domain/rerouting';
@@ -403,12 +404,34 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
         progress: resolvedProgress,
       };
       void persistOfflineSession(updatedSession);
+      const engageChase = curLeg
+        ? shouldAutoEngageOnBoardChaseView(
+            session.progress.phase,
+            resolvedProgress.phase,
+            curLeg.mode
+          )
+        : false;
+      const nextSettings =
+        engageChase && state.settings.mapMode !== '3d'
+          ? { ...state.settings, mapMode: '3d' as const }
+          : state.settings;
+      if (nextSettings !== state.settings) {
+        saveSettings(nextSettings);
+      }
       set({
         liveGps: pt,
         gpsOutsideLondon: false,
         ...(shouldAutoOrigin ? { origin: gpsOrigin } : {}),
         activeSession: updatedSession,
         pendingOffRouteReplan: decision.triggerOffRouteReplan || state.pendingOffRouteReplan,
+        ...(engageChase
+          ? {
+              followUser: true,
+              activeExpanded: false,
+              recenterTick: state.recenterTick + 1,
+              settings: nextSettings,
+            }
+          : {}),
       });
       return;
     }
@@ -524,12 +547,40 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   },
 
   selectAlternativeJourney: (journey) => {
-    const { recommendedJourney, alternativeJourneys } = get();
+    const { recommendedJourney, alternativeJourneys, activeSession } = get();
     const pool = [
       ...(recommendedJourney ? [recommendedJourney] : []),
       ...alternativeJourneys,
     ];
     const remaining = pool.filter((item) => item.id !== journey.id);
+    if (activeSession?.isActive) {
+      const firstLeg = journey.legs[0];
+      const updatedSession: JourneySession = {
+        ...activeSession,
+        journey,
+        alternatives: remaining,
+        progress: {
+          currentLegIndex: 0,
+          phase: firstLeg?.mode === 'walking' ? 'walking_leg' : 'wait_to_board',
+          completedLegIndices: [],
+          startedAt: activeSession.progress.startedAt,
+          confirmations: activeSession.progress.confirmations,
+          lastKnownGps: activeSession.progress.lastKnownGps,
+          offRouteStrikes: 0,
+        },
+        activeRerouteAlert: null,
+      };
+      void persistOfflineSession(updatedSession);
+      set({
+        activeSession: updatedSession,
+        recommendedJourney: journey,
+        alternativeJourneys: remaining,
+        mutedPreviousJourney: activeSession.journey,
+        mutedPreviousProgress: activeSession.progress,
+        screen: 'active',
+      });
+      return;
+    }
     set({
       recommendedJourney: journey,
       alternativeJourneys: remaining,
@@ -565,7 +616,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       useLiveLocation:
         useLiveLocation ??
         (state.settings.locationEnabled && journey.origin.type === 'gps'),
-      lastCheckedAt: journey.freshness.fetchedAt,
+      lastCheckedAt: journey.freshness?.fetchedAt || startedAt,
       lastReroutedAt: null,
       activeRerouteAlert: null,
     };
@@ -601,7 +652,32 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       progress: nextProgress,
     };
     void persistOfflineSession(updatedSession);
-    set({ activeSession: updatedSession });
+    const nextLeg = session.journey.legs[nextProgress.currentLegIndex];
+    const engageChase = nextLeg
+      ? shouldAutoEngageOnBoardChaseView(
+          session.progress.phase,
+          nextProgress.phase,
+          nextLeg.mode
+        )
+      : false;
+    const nextSettings =
+      engageChase && state.settings.mapMode !== '3d'
+        ? { ...state.settings, mapMode: '3d' as const }
+        : state.settings;
+    if (nextSettings !== state.settings) {
+      saveSettings(nextSettings);
+    }
+    set({
+      activeSession: updatedSession,
+      ...(engageChase
+        ? {
+            followUser: true,
+            activeExpanded: false,
+            recenterTick: state.recenterTick + 1,
+            settings: nextSettings,
+          }
+        : {}),
+    });
   },
 
   syncUndergroundStop: (stopIndex) => {
@@ -730,7 +806,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     const firstLeg = replacement?.legs[0];
     // Always preserve the real active journey (with full geometry) rather than an empty synthetic fallback
     const preservedPreviousJourney =
-      session.journey.geometry.coordinates.length > 0
+      (session.journey.geometry?.coordinates?.length ?? 0) > 0
         ? session.journey
         : result.previousJourney;
     const preservedPreviousProgress: JourneyProgress = { ...session.progress };

@@ -112,7 +112,7 @@ export function SchedulePickerPanel({
                   const next = preset.apply();
                   onUpdate({ date: next.date, time: next.time });
                 }}
-                className="h-7 shrink-0 rounded-lg bg-[var(--wl-surface)] px-2.5 text-[11px] font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
+                className="h-9 shrink-0 rounded-xl bg-[var(--wl-surface)] px-3 text-xs font-semibold text-[var(--wl-text)] hover:bg-[var(--wl-surface-elevated)]"
               >
                 {preset.label}
               </button>

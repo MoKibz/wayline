@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   capMapBottomPaddingPx,
+  computeInvariantSlideHeightPx,
   formatStopBadgeText,
   isSameTransferStop,
   resolveSheetSnapExpanded,
@@ -67,5 +68,11 @@ describe('UI layout & interactive sheet gesture helpers', () => {
   it('caps map bottom padding when sheet expands tall to prevent Top HUD pill overlap', () => {
     expect(capMapBottomPaddingPx(680, 800, true, 22)).toBe(368);
     expect(capMapBottomPaddingPx(220, 800, false, 22)).toBe(242);
+  });
+
+  it('tracks bottom-anchored slide height smoothly with zero oscillation or out-of-bounds clamping', () => {
+    expect(computeInvariantSlideHeightPx(0, 190, 210, 360)).toBe(20);
+    expect(computeInvariantSlideHeightPx(0, 190, 700, 360)).toBe(360);
+    expect(computeInvariantSlideHeightPx(120, 300, 50, 360)).toBe(0);
   });
 });

@@ -163,4 +163,59 @@ class UiLayoutHelpersTest {
       )
     )
   }
+
+  @Test
+  fun computeInvariantSlideHeightPx_tracksScreenFinger1to1WithZeroOscillationWhenSheetGrows() {
+    // Bottom-anchored sheet starts at height 200px (drawer = 0px). Finger touches 10px from top:
+    // fixedBottomDist = 200 - 10 = 190px.
+    val startFixedBottom = 190f
+
+    // Frame 1: Finger moves UP 20px on screen. Sheet grows to 220px, finger local y is still 10px ->
+    // fixedBottomDist = 220 - 10 = 210px -> deltaUp = +20px -> drawer = 20px.
+    assertEquals(
+      20f,
+      TransitEngine.computeInvariantSlideHeightPx(
+        startDrawerPx = 0f,
+        startFixedBottomDistPx = startFixedBottom,
+        currentFixedBottomDistPx = 210f,
+        maxDrawerPx = 360f
+      ),
+      0.01f
+    )
+
+    // Frame 2: Finger holds STILL while sheet height changed by +20px (local y became 30px, height 240px ->
+    // fixedBottomDist = 240 - 30 = 210px). Height MUST stay rock-steady at 20px (zero +/- oscillation!).
+    assertEquals(
+      20f,
+      TransitEngine.computeInvariantSlideHeightPx(
+        startDrawerPx = 0f,
+        startFixedBottomDistPx = startFixedBottom,
+        currentFixedBottomDistPx = 210f,
+        maxDrawerPx = 360f
+      ),
+      0.01f
+    )
+
+    // Frame 3: Over-dragging past maxDrawerPx clamps cleanly at maxDrawerPx; dragging below 0 clamps at 0.
+    assertEquals(
+      360f,
+      TransitEngine.computeInvariantSlideHeightPx(
+        startDrawerPx = 0f,
+        startFixedBottomDistPx = startFixedBottom,
+        currentFixedBottomDistPx = 700f,
+        maxDrawerPx = 360f
+      ),
+      0.01f
+    )
+    assertEquals(
+      0f,
+      TransitEngine.computeInvariantSlideHeightPx(
+        startDrawerPx = 120f,
+        startFixedBottomDistPx = 300f,
+        currentFixedBottomDistPx = 50f,
+        maxDrawerPx = 360f
+      ),
+      0.01f
+    )
+  }
 }

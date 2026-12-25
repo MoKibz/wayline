@@ -64,6 +64,19 @@ export function isRailMode(mode: TransportMode): boolean {
   return RAIL_MODES.has(mode);
 }
 
+/**
+ * Returns true on the exact transition into `in_transit` (On board) for any bus, Tube, or rail mode,
+ * so the 3D rear-top chase view activates automatically as default without fighting later user pans/toggles.
+ */
+export function shouldAutoEngageOnBoardChaseView(
+  prevPhase: JourneyStagePhase,
+  nextPhase: JourneyStagePhase,
+  mode: TransportMode
+): boolean {
+  if (prevPhase === 'in_transit' || nextPhase !== 'in_transit') return false;
+  return mode !== 'walking' && mode !== 'cycle';
+}
+
 export function shouldUseXRayMode(params: {
   is3D: boolean;
   phase: JourneyStagePhase;
@@ -459,15 +472,11 @@ export function computeChaseCamera(params: {
     zoom = 17.4;
     pitch = 58;
     leadMetres = 24;
-  } else if (mode === 'public-bus') {
+  } else {
+    // Unified signature rear-top 3rd-person chase view for Bus, Underground, Elizabeth, Overground, DLR, Tram & Rail
     zoom = 16.6;
     pitch = 60;
     leadMetres = 52;
-  } else {
-    // Tube / Elizabeth / Overground / DLR / Rail
-    zoom = 15.6;
-    pitch = 58;
-    leadMetres = 125;
   }
 
   // Compute desired heading: route-aligned on Bus/Tube; blended route+compass on Walk
