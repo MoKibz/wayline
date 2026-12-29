@@ -8,6 +8,7 @@ import {
   splitPolylineByFraction,
 } from '@/domain/navigation-3d';
 import { applyManualConfirmation } from '@/domain/rerouting';
+import { evaluateRewardZoneUpdate } from '@/domain/reward-zone';
 import { isTransitLeg } from '@/domain/scoring';
 import type {
   AppSettings,
@@ -28,14 +29,17 @@ import type {
 import {
   applyColorSchemeToDocument,
   clearPersistedHistory,
+  clearRewardUnlockedZones,
   loadJourneyHistory,
   loadOfflineSession,
   loadRecentLocations,
+  loadRewardUnlockedZones,
   loadSavedPlaces,
   loadSettings,
   persistJourneyHistory,
   persistOfflineSession,
   persistRecentLocations,
+  persistRewardUnlockedZones,
   persistSavedPlaces,
   saveSettings,
 } from '@/lib/persistence';
@@ -107,6 +111,11 @@ export interface WaylineState {
   history: JourneyHistoryEntry[];
   settings: AppSettings;
 
+  // Special British Library / E7 9DY arrival reward state
+  rewardUnlockedZoneIds: string[];
+  rewardActiveZoneId: string | null;
+  rewardPopupVisible: boolean;
+
   // Actions
   hydrateFromStorage: () => Promise<void>;
   setOffline: (offline: boolean) => void;
@@ -169,6 +178,9 @@ export interface WaylineState {
   deleteHistoryEntry: (id: string) => void;
   clearAllHistory: () => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  openRewardPopup: () => void;
+  dismissRewardPopup: () => void;
+  resetRewardState: () => void;
 }
 
 function addRecent(existing: Location[], loc: Location | null): Location[] {
@@ -222,10 +234,15 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   history: [],
   settings: DEFAULT_SETTINGS,
 
+  rewardUnlockedZoneIds: [],
+  rewardActiveZoneId: null,
+  rewardPopupVisible: false,
+
   hydrateFromStorage: async () => {
     const settings = loadSettings();
     const savedPlaces = loadSavedPlaces();
     const recentLocations = loadRecentLocations();
+    const rewardUnlockedZoneIds = loadRewardUnlockedZones();
     const [history, offlineSession] = await Promise.all([
       loadJourneyHistory(),
       loadOfflineSession(),
@@ -238,6 +255,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       settings,
       savedPlaces,
       recentLocations,
+      rewardUnlockedZoneIds,
       history,
       preferences: {
         ...DEFAULT_PREFERENCES,
@@ -338,6 +356,20 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
 
     const pt: Coordinates = { lat: coords.lat, lon: coords.lon };
     const state = get();
+    const rewardEval = evaluateRewardZoneUpdate({
+      point: pt,
+      accuracyMetres: coords.accuracy,
+      unlockedZoneIds: state.rewardUnlockedZoneIds,
+      popupVisible: state.rewardPopupVisible,
+    });
+    if (rewardEval.newlyTriggered) {
+      persistRewardUnlockedZones(rewardEval.unlockedZoneIds);
+    }
+    const rewardPatch = {
+      rewardUnlockedZoneIds: rewardEval.unlockedZoneIds,
+      rewardActiveZoneId: rewardEval.activeZone?.id ?? state.rewardActiveZoneId,
+      rewardPopupVisible: rewardEval.popupVisible,
+    };
     const shouldAutoOrigin = !state.customOriginOverride;
     const gpsOrigin: Location = {
       id: `${pt.lat.toFixed(6)},${pt.lon.toFixed(6)}`,
@@ -356,6 +388,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
           gpsOutsideLondon: false,
           ...(shouldAutoOrigin ? { origin: gpsOrigin } : {}),
           activeSession: { ...session, progress: decision.nextProgress },
+          ...rewardPatch,
         });
         get().endActiveJourney(true);
         return;
@@ -424,6 +457,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
         ...(shouldAutoOrigin ? { origin: gpsOrigin } : {}),
         activeSession: updatedSession,
         pendingOffRouteReplan: decision.triggerOffRouteReplan || state.pendingOffRouteReplan,
+        ...rewardPatch,
         ...(engageChase
           ? {
               followUser: true,
@@ -440,6 +474,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       liveGps: pt,
       gpsOutsideLondon: false,
       ...(shouldAutoOrigin ? { origin: gpsOrigin } : {}),
+      ...rewardPatch,
     });
   },
 
@@ -999,5 +1034,21 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
         ...(patch.defaultStepFree !== undefined ? { stepFree: patch.defaultStepFree } : {}),
       },
     }));
+  },
+
+  openRewardPopup: () =>
+    set((state) =>
+      state.rewardUnlockedZoneIds.length > 0 ? { rewardPopupVisible: true } : state
+    ),
+
+  dismissRewardPopup: () => set({ rewardPopupVisible: false }),
+
+  resetRewardState: () => {
+    clearRewardUnlockedZones();
+    set({
+      rewardUnlockedZoneIds: [],
+      rewardActiveZoneId: null,
+      rewardPopupVisible: false,
+    });
   },
 }));

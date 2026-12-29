@@ -124,7 +124,19 @@ class LocalStore(private val context: Context) {
     return parsed
   }
 
+  fun loadRewardUnlockedZones(): Set<String> =
+    prefs.getStringSet("reward_unlocked_zones", emptySet())?.toSet() ?: emptySet()
+
+  fun saveRewardUnlockedZones(zoneIds: Set<String>) {
+    prefs.edit().putStringSet("reward_unlocked_zones", zoneIds.toSet()).apply()
+  }
+
   fun wipeAllUserData() {
-    prefs.edit().remove("saved_places").remove("recent_trips").remove("active_trip").apply()
+    prefs.edit()
+      .remove("saved_places")
+      .remove("recent_trips")
+      .remove("active_trip")
+      .remove("reward_unlocked_zones")
+      .apply()
   }
 }

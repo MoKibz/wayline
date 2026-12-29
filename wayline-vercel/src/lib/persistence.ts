@@ -12,6 +12,7 @@ const LS_KEYS = {
   SETTINGS: 'wayline:settings:v1',
   SAVED_PLACES: 'wayline:saved-places:v1',
   RECENT_LOCATIONS: 'wayline:recent-locations:v1',
+  REWARD_ZONES: 'wayline:reward-zones:v1',
   COLOR_SCHEME: 'color-scheme',
 } as const;
 
@@ -105,6 +106,36 @@ export function persistRecentLocations(locations: Location[]): void {
     // Never persist raw GPS coordinate crumbs in recent locations (Section 45 privacy)
     const filtered = locations.filter((l) => l.type !== 'gps').slice(0, 8);
     localStorage.setItem(LS_KEYS.RECENT_LOCATIONS, JSON.stringify(filtered));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadRewardUnlockedZones(): string[] {
+  if (!isBrowser()) return [];
+  try {
+    const raw = localStorage.getItem(LS_KEYS.REWARD_ZONES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistRewardUnlockedZones(zoneIds: string[]): void {
+  if (!isBrowser()) return;
+  try {
+    localStorage.setItem(LS_KEYS.REWARD_ZONES, JSON.stringify([...new Set(zoneIds)]));
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearRewardUnlockedZones(): void {
+  if (!isBrowser()) return;
+  try {
+    localStorage.removeItem(LS_KEYS.REWARD_ZONES);
   } catch {
     // Ignore
   }

@@ -41,6 +41,7 @@ import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.PositionSource
 import uk.wayline.app.domain.RecentTripModel
 import uk.wayline.app.domain.RerouteNotice
+import uk.wayline.app.domain.RewardZoneEngine
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedPlaceModel
 import uk.wayline.app.domain.SavedSlot
@@ -139,8 +140,19 @@ data class WaylineUiState(
   val stopBoard: StopBoardModel? = null,
   val isLoadingStopBoard: Boolean = false,
   val savedPlaces: List<SavedPlaceModel> = emptyList(),
-  val recentTrips: List<RecentTripModel> = emptyList()
+  val recentTrips: List<RecentTripModel> = emptyList(),
+
+  // Special British Library / E7 9DY arrival reward state
+  val rewardUnlockedZoneIds: Set<String> = emptySet(),
+  val rewardActiveZoneId: String? = null,
+  val rewardPopupVisible: Boolean = false
 ) {
+  val rewardUnlocked: Boolean
+    get() = rewardUnlockedZoneIds.isNotEmpty()
+
+  val rewardZoneLabel: String?
+    get() = RewardZoneEngine.zoneById(rewardActiveZoneId)?.label
+      ?: RewardZoneEngine.zoneById(rewardUnlockedZoneIds.lastOrNull())?.label
   val scheduleChipLabel: String
     get() {
       if (departureMode == DepartureMode.NOW || scheduleTime.isNullOrBlank()) return "Leave now"
@@ -181,7 +193,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
       filter = initialFilter,
       isOnline = checkCurrentlyOnline(),
       savedPlaces = store.loadSavedPlaces(),
-      recentTrips = store.loadRecentTrips()
+      recentTrips = store.loadRecentTrips(),
+      rewardUnlockedZoneIds = store.loadRewardUnlockedZones()
     )
   )
   val state: StateFlow<WaylineUiState> = _state.asStateFlow()
@@ -530,6 +543,15 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     val gpsPlace = buildGpsPlace(pt)
     val before = _state.value
     val shouldAutoSetOrigin = !before.customOriginOverride
+    val rewardEval = RewardZoneEngine.evaluateUpdate(
+      point = pt,
+      accuracyMetres = accuracyMetres,
+      unlockedZoneIds = before.rewardUnlockedZoneIds,
+      popupVisible = before.rewardPopupVisible
+    )
+    if (rewardEval.newlyTriggered) {
+      store.saveRewardUnlockedZones(rewardEval.unlockedZoneIds)
+    }
 
     _state.update { s ->
       s.copy(
@@ -538,7 +560,10 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
         origin = if (shouldAutoSetOrigin) gpsPlace else s.origin,
         originText = if (shouldAutoSetOrigin) gpsPlace.name else s.originText,
         editingOrigin = if (shouldAutoSetOrigin) false else s.editingOrigin,
-        activeField = if (shouldAutoSetOrigin && s.activeField == SearchField.ORIGIN) SearchField.DESTINATION else s.activeField
+        activeField = if (shouldAutoSetOrigin && s.activeField == SearchField.ORIGIN) SearchField.DESTINATION else s.activeField,
+        rewardUnlockedZoneIds = rewardEval.unlockedZoneIds,
+        rewardActiveZoneId = rewardEval.activeZone?.id ?: s.rewardActiveZoneId,
+        rewardPopupVisible = rewardEval.popupVisible
       )
     }
 
@@ -1869,8 +1894,24 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     _state.update { it.copy(recentTrips = store.removeRecentTrip(id)) }
   }
 
+  fun openRewardPopup() {
+    _state.update { if (it.rewardUnlocked) it.copy(rewardPopupVisible = true) else it }
+  }
+
+  fun dismissRewardPopup() {
+    _state.update { it.copy(rewardPopupVisible = false) }
+  }
+
   fun wipePrivacyData() {
     store.wipeAllUserData()
-    _state.update { it.copy(savedPlaces = emptyList(), recentTrips = emptyList()) }
+    _state.update {
+      it.copy(
+        savedPlaces = emptyList(),
+        recentTrips = emptyList(),
+        rewardUnlockedZoneIds = emptySet(),
+        rewardActiveZoneId = null,
+        rewardPopupVisible = false
+      )
+    }
   }
 }

@@ -44,6 +44,7 @@ import {
 import { formatDistanceMetres, haversineMetres } from '@/domain/geo';
 import { isRailMode, resolveActiveVehiclePose } from '@/domain/navigation-3d';
 import { resolveReplanOrigin } from '@/domain/rerouting';
+import { getRewardZoneById } from '@/domain/reward-zone';
 import type {
   Journey,
   Location,
@@ -81,6 +82,10 @@ import {
   NearbyStopsDialog,
   StopDepartureBoardDialog,
 } from '@/components/modals/NearbyAndStopBoardDialogs';
+import {
+  RewardFloralPopup,
+  RewardTopReopenPill,
+} from '@/components/modals/RewardFloralPopup';
 import { SettingsAndSavedDialog } from '@/components/modals/SettingsAndSavedDialog';
 import {
   ActiveJourneyMonitor,
@@ -156,6 +161,9 @@ function WaylineWorkspace() {
   const zoomStepDelta = useWaylineStore((s) => s.zoomStepDelta);
   const previewExpanded = useWaylineStore((s) => s.previewExpanded);
   const activeExpanded = useWaylineStore((s) => s.activeExpanded);
+  const rewardUnlockedZoneIds = useWaylineStore((s) => s.rewardUnlockedZoneIds);
+  const rewardActiveZoneId = useWaylineStore((s) => s.rewardActiveZoneId);
+  const rewardPopupVisible = useWaylineStore((s) => s.rewardPopupVisible);
 
   const hydrateFromStorage = useWaylineStore((s) => s.hydrateFromStorage);
   const setOffline = useWaylineStore((s) => s.setOffline);
@@ -182,6 +190,15 @@ function WaylineWorkspace() {
   const deleteHistoryEntry = useWaylineStore((s) => s.deleteHistoryEntry);
   const clearAllHistory = useWaylineStore((s) => s.clearAllHistory);
   const updateSettings = useWaylineStore((s) => s.updateSettings);
+  const openRewardPopup = useWaylineStore((s) => s.openRewardPopup);
+  const dismissRewardPopup = useWaylineStore((s) => s.dismissRewardPopup);
+  const resetRewardState = useWaylineStore((s) => s.resetRewardState);
+
+  const rewardUnlocked = rewardUnlockedZoneIds.length > 0;
+  const rewardZoneLabel =
+    getRewardZoneById(rewardActiveZoneId)?.label ??
+    getRewardZoneById(rewardUnlockedZoneIds[rewardUnlockedZoneIds.length - 1])?.label ??
+    null;
   const onLiveGpsCoordinate = useWaylineStore((s) => s.onLiveGpsCoordinate);
   const setLocationPermission = useWaylineStore((s) => s.setLocationPermission);
   const useLiveOrigin = useWaylineStore((s) => s.useLiveOrigin);
@@ -998,12 +1015,20 @@ function WaylineWorkspace() {
         />
       </div>
 
-      {/* 2. TOP SOLID HEADER BAR + GLOBAL ERROR BANNER (Hidden during Search) */}
+      {/* 2. TOP SOLID HEADER BAR + PERSISTENT REWARD PILL + GLOBAL ERROR BANNER (Hidden during Search) */}
       {screen !== 'search' && (
         <div
           ref={topHudRef}
           className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto flex max-w-[540px] flex-col gap-2 px-3.5 pt-3.5"
         >
+          {rewardUnlocked && !rewardPopupVisible && (
+            <RewardTopReopenPill
+              zoneLabel={rewardZoneLabel}
+              reducedMotion={reducedMotion}
+              onClick={openRewardPopup}
+            />
+          )}
+
           <div className="flex items-center justify-between gap-2.5">
             {activeSession?.isActive ? (
               <div
@@ -1296,11 +1321,19 @@ function WaylineWorkspace() {
 
           {/* STATE 2: DESTINATION-FIRST SOLID SEARCH PANEL */}
           {screen === 'search' && (
-            <section
-              key="dock-search"
-              aria-label="Destination search"
-              className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4 shadow-2xl"
-            >
+            <div className="flex flex-col gap-2">
+              {rewardUnlocked && !rewardPopupVisible && (
+                <RewardTopReopenPill
+                  zoneLabel={rewardZoneLabel}
+                  reducedMotion={reducedMotion}
+                  onClick={openRewardPopup}
+                />
+              )}
+              <section
+                key="dock-search"
+                aria-label="Destination search"
+                className="wl-dock-morph-in flex flex-col gap-3 rounded-[26px] border border-[var(--wl-border)] bg-[var(--wl-surface)] p-4 shadow-2xl"
+              >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <button
@@ -1646,7 +1679,8 @@ function WaylineWorkspace() {
                 }
                 return null;
               })()}
-            </section>
+              </section>
+            </div>
           )}
 
           {/* STATE 3: FULLY SLIDEABLE ROUTE PREVIEW DOCK */}
@@ -2568,6 +2602,7 @@ function WaylineWorkspace() {
         onClearAllData={() => {
           clearAllSavedPlaces();
           void clearAllHistory();
+          resetRewardState();
         }}
       />
 
@@ -2630,6 +2665,12 @@ function WaylineWorkspace() {
           void executePlan(undefined, targetLoc);
         }}
         onClose={() => setOverlay('none')}
+      />
+      <RewardFloralPopup
+        open={rewardPopupVisible}
+        zoneLabel={rewardZoneLabel}
+        reducedMotion={reducedMotion}
+        onDismiss={dismissRewardPopup}
       />
     </div>
   );

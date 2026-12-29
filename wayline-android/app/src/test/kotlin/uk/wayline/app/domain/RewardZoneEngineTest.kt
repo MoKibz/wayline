@@ -1,0 +1,140 @@
+package uk.wayline.app.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RewardZoneEngineTest {
+
+  @Test
+  fun rewardMessageMatchesExactUserText() {
+    assertEquals(
+      "welcome you are in the right place just a bit of time and you shall get ur reward",
+      RewardZoneEngine.REWARD_MESSAGE
+    )
+  }
+
+  @Test
+  fun triggersInsideBritishLibraryFootprintAndWithin100MetresPerimeter() {
+    // Inside British Library center & south entrance
+    assertEquals(
+      0.0,
+      RewardZoneEngine.distanceToZoneMetres(GeoPoint(51.529802, -0.127537), RewardZoneEngine.BRITISH_LIBRARY),
+      0.01
+    )
+    assertEquals(
+      "british_library",
+      RewardZoneEngine.findMatchingZone(GeoPoint(51.5289, -0.1275))?.id
+    )
+
+    // ~65m outside south perimeter -> triggers
+    val within65m = GeoPoint(51.52819, -0.1275)
+    val distIn = RewardZoneEngine.distanceToZoneMetres(within65m, RewardZoneEngine.BRITISH_LIBRARY)
+    assertTrue("Expected distance <= 100m, got $distIn", distIn in 50.0..100.0)
+    assertEquals("british_library", RewardZoneEngine.findMatchingZone(within65m)?.id)
+
+    // ~160m outside south perimeter -> does NOT trigger
+    val outside160m = GeoPoint(51.5273, -0.1275)
+    assertTrue(
+      RewardZoneEngine.distanceToZoneMetres(outside160m, RewardZoneEngine.BRITISH_LIBRARY) > 100.0
+    )
+    assertNull(RewardZoneEngine.findMatchingZone(outside160m))
+  }
+
+  @Test
+  fun triggersAtE79dyAndWithin100MetreRadius() {
+    val exact = GeoPoint(51.554635, 0.015711)
+    assertEquals(
+      0.0,
+      RewardZoneEngine.distanceToZoneMetres(exact, RewardZoneEngine.E7_9DY),
+      0.01
+    )
+    assertEquals("e7_9dy", RewardZoneEngine.findMatchingZone(exact)?.id)
+
+    val within75m = GeoPoint(51.555305, 0.015711)
+    val dist = RewardZoneEngine.distanceToZoneMetres(within75m, RewardZoneEngine.E7_9DY)
+    assertTrue("Expected distance in 60..100m, got $dist", dist in 60.0..100.0)
+    assertEquals("e7_9dy", RewardZoneEngine.findMatchingZone(within75m)?.id)
+
+    val outside150m = GeoPoint(51.5560, 0.015711)
+    assertTrue(RewardZoneEngine.distanceToZoneMetres(outside150m, RewardZoneEngine.E7_9DY) > 100.0)
+    assertNull(RewardZoneEngine.findMatchingZone(outside150m))
+  }
+
+  @Test
+  fun ignoresCoarseInaccurateGpsFixesAbove150m() {
+    val res = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.529802, -0.127537),
+      accuracyMetres = 380f,
+      unlockedZoneIds = emptySet(),
+      popupVisible = false
+    )
+    assertFalse(res.newlyTriggered)
+    assertTrue(res.unlockedZoneIds.isEmpty())
+    assertFalse(res.popupVisible)
+  }
+
+  @Test
+  fun unlocksPerZoneWithoutSpamReopeningAndStaysUnlockedForever() {
+    // 1. Far away (Oxford Circus)
+    val far = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.5152, -0.1419),
+      accuracyMetres = 12f,
+      unlockedZoneIds = emptySet(),
+      popupVisible = false
+    )
+    assertFalse(far.newlyTriggered)
+    assertTrue(far.unlockedZoneIds.isEmpty())
+    assertFalse(far.popupVisible)
+
+    // 2. Arrives at E7 9DY -> unlocks & opens popup
+    val atE7 = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.554635, 0.015711),
+      accuracyMetres = 18f,
+      unlockedZoneIds = far.unlockedZoneIds,
+      popupVisible = far.popupVisible
+    )
+    assertTrue(atE7.newlyTriggered)
+    assertEquals("e7_9dy", atE7.activeZone?.id)
+    assertTrue("e7_9dy" in atE7.unlockedZoneIds)
+    assertTrue(atE7.popupVisible)
+
+    // 3. Dismissed by user; subsequent GPS fix inside E7 9DY does not spam-reopen
+    val afterDismiss = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.5547, 0.0157),
+      accuracyMetres = 15f,
+      unlockedZoneIds = atE7.unlockedZoneIds,
+      popupVisible = false
+    )
+    assertFalse(afterDismiss.newlyTriggered)
+    assertFalse(afterDismiss.popupVisible)
+    assertTrue("e7_9dy" in afterDismiss.unlockedZoneIds)
+
+    // 4. Walks away -> still unlocked so top pill remains accessible
+    val away = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.5152, -0.1419),
+      accuracyMetres = 12f,
+      unlockedZoneIds = afterDismiss.unlockedZoneIds,
+      popupVisible = false
+    )
+    assertTrue("e7_9dy" in away.unlockedZoneIds)
+    assertFalse(away.popupVisible)
+
+    // 5. Later reaches British Library -> fresh auto-open triggers for second zone!
+    val atBl = RewardZoneEngine.evaluateUpdate(
+      point = GeoPoint(51.529802, -0.127537),
+      accuracyMetres = 22f,
+      unlockedZoneIds = away.unlockedZoneIds,
+      popupVisible = false
+    )
+    assertTrue(atBl.newlyTriggered)
+    assertNotNull(atBl.activeZone)
+    assertEquals("british_library", atBl.activeZone?.id)
+    assertTrue("british_library" in atBl.unlockedZoneIds)
+    assertTrue("e7_9dy" in atBl.unlockedZoneIds)
+    assertTrue(atBl.popupVisible)
+  }
+}

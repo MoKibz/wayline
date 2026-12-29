@@ -159,6 +159,8 @@ import uk.wayline.app.ui.components.LineColorPill
 import uk.wayline.app.ui.components.LondonStopDisc
 import uk.wayline.app.ui.components.ModeColorDots
 import uk.wayline.app.ui.components.ProportionalJourneyBar
+import uk.wayline.app.ui.components.RewardFloralPopup
+import uk.wayline.app.ui.components.RewardTopReopenPill
 import uk.wayline.app.ui.components.VerticalTubeSpine
 import uk.wayline.app.ui.components.waylineTactileClick
 import uk.wayline.app.ui.map.LondonMapCanvas
@@ -235,9 +237,10 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
     }
   }
 
-  // Smart Back handling: collapse expanded drawers first, confirm before ending active trip
-  BackHandler(enabled = state.surface != DockSurface.IDLE || state.overlay != OverlaySheet.NONE) {
+  // Smart Back handling: dismiss reward popup first, collapse drawers, confirm before ending active trip
+  BackHandler(enabled = state.rewardPopupVisible || state.surface != DockSurface.IDLE || state.overlay != OverlaySheet.NONE) {
     when {
+      state.rewardPopupVisible -> viewModel.dismissRewardPopup()
       state.overlay != OverlaySheet.NONE -> viewModel.closeOverlay()
       state.surface == DockSurface.ACTIVE_TRIP && state.activeExpanded -> viewModel.setActiveExpanded(false)
       state.surface == DockSurface.ACTIVE_TRIP -> viewModel.requestEndTripConfirm()
@@ -296,7 +299,7 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       modifier = Modifier.fillMaxSize()
     )
 
-    // 2. TOP SOLID HEADER BAR + GLOBAL ERROR RECOVERY BANNER (Hidden during Search)
+    // 2. TOP SOLID HEADER BAR + PERSISTENT REWARD PILL + GLOBAL ERROR BANNER (Hidden during Search)
     if (state.surface != DockSurface.SEARCH) {
       Column(
         modifier = Modifier
@@ -306,6 +309,20 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
+        // Persistent decorated top banner once unlocked (reopens floral popup anytime!)
+        AnimatedVisibility(
+          visible = state.rewardUnlocked && !state.rewardPopupVisible,
+          enter = if (state.reducedMotion) EnterTransition.None else fadeIn(tween(220)) + slideInVertically(tween(240)) { -it / 2 },
+          exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it / 2 }
+        ) {
+          RewardTopReopenPill(
+            zoneLabel = state.rewardZoneLabel,
+            isDark = palette.isDark,
+            reducedMotion = state.reducedMotion,
+            onClick = viewModel::openRewardPopup
+          )
+        }
+
         TopMapHud(
           state = state,
           onOpenLines = { viewModel.openOverlay(OverlaySheet.LINE_BOARD) },
@@ -423,32 +440,45 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             onTapSlot = viewModel::tapQuickSlot,
             onTapRecent = viewModel::repeatTrip
           )
-          DockSurface.SEARCH -> SearchDockSheet(
-            state = state,
-            maxResultsHeight = (screenHeightDp * 0.42f).coerceIn(200f, 380f).dp,
-            initialShowSchedule = state.openScheduleOnSearch,
-            onBack = viewModel::closeSearch,
-            onFocusField = viewModel::focusSearchField,
-            onQueryChange = viewModel::onSearchQueryChanged,
-            onEnableOriginEdit = viewModel::enableOriginOverride,
-            onUseLiveGps = {
-              if (!state.hasLocationPermission) {
-                gpsPermissionLauncher.launch(
-                  arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
+          DockSurface.SEARCH -> Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            if (state.rewardUnlocked && !state.rewardPopupVisible) {
+              RewardTopReopenPill(
+                zoneLabel = state.rewardZoneLabel,
+                isDark = palette.isDark,
+                reducedMotion = state.reducedMotion,
+                onClick = viewModel::openRewardPopup
+              )
+            }
+            SearchDockSheet(
+              state = state,
+              maxResultsHeight = (screenHeightDp * 0.42f).coerceIn(200f, 380f).dp,
+              initialShowSchedule = state.openScheduleOnSearch,
+              onBack = viewModel::closeSearch,
+              onFocusField = viewModel::focusSearchField,
+              onQueryChange = viewModel::onSearchQueryChanged,
+              onEnableOriginEdit = viewModel::enableOriginOverride,
+              onUseLiveGps = {
+                if (!state.hasLocationPermission) {
+                  gpsPermissionLauncher.launch(
+                    arrayOf(
+                      Manifest.permission.ACCESS_FINE_LOCATION,
+                      Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
                   )
-                )
-              } else {
-                viewModel.useLiveOrigin()
-              }
-            },
-            onSwap = viewModel::swapOriginAndDestination,
-            onSelectFilter = viewModel::selectFilter,
-            onSetSchedule = viewModel::setSchedule,
-            onSelectPlace = viewModel::selectSuggestion,
-            onSubmit = viewModel::planCurrentRoute
-          )
+                } else {
+                  viewModel.useLiveOrigin()
+                }
+              },
+              onSwap = viewModel::swapOriginAndDestination,
+              onSelectFilter = viewModel::selectFilter,
+              onSetSchedule = viewModel::setSchedule,
+              onSelectPlace = viewModel::selectSuggestion,
+              onSubmit = viewModel::planCurrentRoute
+            )
+          }
           DockSurface.PREVIEW -> state.recommended?.let { journey ->
             RoutePreviewDock(
               journey = journey,
@@ -579,6 +609,19 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             Text("Keep going", color = palette.text, fontWeight = FontWeight.SemiBold)
           }
         }
+      )
+    }
+    // 7. DECORATED ANIMATED ARRIVAL REWARD POPUP (Pink Roses, Satin Bows & Orbiting Butterflies)
+    AnimatedVisibility(
+      visible = state.rewardPopupVisible,
+      enter = if (state.reducedMotion) EnterTransition.None else fadeIn(tween(220)),
+      exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(180))
+    ) {
+      RewardFloralPopup(
+        zoneLabel = state.rewardZoneLabel,
+        isDark = palette.isDark,
+        reducedMotion = state.reducedMotion,
+        onDismiss = viewModel::dismissRewardPopup
       )
     }
   }
