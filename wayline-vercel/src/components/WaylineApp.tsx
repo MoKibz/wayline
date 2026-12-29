@@ -81,6 +81,7 @@ import {
   NearbyStopsDialog,
   StopDepartureBoardDialog,
 } from '@/components/modals/NearbyAndStopBoardDialogs';
+import { CreatorRewardDialog } from '@/components/modals/CreatorRewardDialog';
 import {
   RewardFloralPopup,
   RewardTopReopenPill,
@@ -162,6 +163,7 @@ function WaylineWorkspace() {
   const activeExpanded = useWaylineStore((s) => s.activeExpanded);
   const rewardUnlockedZoneIds = useWaylineStore((s) => s.rewardUnlockedZoneIds);
   const rewardPopupVisible = useWaylineStore((s) => s.rewardPopupVisible);
+  const rewardConfig = useWaylineStore((s) => s.rewardConfig);
 
   const hydrateFromStorage = useWaylineStore((s) => s.hydrateFromStorage);
   const setOffline = useWaylineStore((s) => s.setOffline);
@@ -189,7 +191,9 @@ function WaylineWorkspace() {
   const clearAllHistory = useWaylineStore((s) => s.clearAllHistory);
   const updateSettings = useWaylineStore((s) => s.updateSettings);
   const openRewardPopup = useWaylineStore((s) => s.openRewardPopup);
+  const previewRewardPopup = useWaylineStore((s) => s.previewRewardPopup);
   const dismissRewardPopup = useWaylineStore((s) => s.dismissRewardPopup);
+  const setRewardConfig = useWaylineStore((s) => s.setRewardConfig);
   const resetRewardState = useWaylineStore((s) => s.resetRewardState);
 
   const rewardUnlocked = rewardUnlockedZoneIds.length > 0;
@@ -209,6 +213,7 @@ function WaylineWorkspace() {
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [selectedStopFallbackName, setSelectedStopFallbackName] = useState<string>('');
   const [showEndConfirm, setShowEndConfirm] = useState(false);
+  const [showCreatorDialog, setShowCreatorDialog] = useState(false);
   const [pendingSaveCategory, setPendingSaveCategory] = useState<SavedPlaceCategory | null>(null);
   const [editingOrigin, setEditingOrigin] = useState(false);
   const [activeField, setActiveField] = useState<'origin' | 'destination'>('destination');
@@ -270,6 +275,31 @@ function WaylineWorkspace() {
   useEffect(() => {
     setNoticeExpanded(false);
   }, [recommendedJourney?.id]);
+
+  // Sync live remote creator timer & custom message (on mount, when popup/creator opens, and every 12s while popup is open)
+  useEffect(() => {
+    if (isOffline) return;
+    let active = true;
+    const pull = () => {
+      void waylineApi
+        .getRewardConfig()
+        .then((res) => {
+          if (active && res?.config) setRewardConfig(res.config);
+        })
+        .catch(() => {});
+    };
+    pull();
+    if (!rewardPopupVisible) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(pull, 12_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isOffline, rewardPopupVisible, showCreatorDialog, setRewardConfig]);
 
   // Hydrate persisted state, OS preferences, online status & PWA SW
   useEffect(() => {
@@ -2596,6 +2626,18 @@ function WaylineWorkspace() {
           void clearAllHistory();
           resetRewardState();
         }}
+        onOpenCreatorMenu={() => {
+          setOverlay('none');
+          setShowCreatorDialog(true);
+        }}
+      />
+
+      <CreatorRewardDialog
+        open={showCreatorDialog}
+        currentConfig={rewardConfig}
+        onConfigUpdated={setRewardConfig}
+        onPreviewPopup={previewRewardPopup}
+        onClose={() => setShowCreatorDialog(false)}
       />
 
       <NativeModalDialog
@@ -2660,6 +2702,7 @@ function WaylineWorkspace() {
       />
       <RewardFloralPopup
         open={rewardPopupVisible}
+        config={rewardConfig}
         reducedMotion={reducedMotion}
         onDismiss={dismissRewardPopup}
       />

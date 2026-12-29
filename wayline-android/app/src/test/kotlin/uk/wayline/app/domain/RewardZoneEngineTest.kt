@@ -137,4 +137,19 @@ class RewardZoneEngineTest {
     assertTrue("e7_9dy" in atBl.unlockedZoneIds)
     assertTrue(atBl.popupVisible)
   }
+
+  @Test
+  fun validatesAndFormatsWaitUntilTimerAndCountdownInLondonTime() {
+    assertTrue(RewardZoneEngine.isValidWaitUntilTime("15:30"))
+    assertTrue(RewardZoneEngine.isValidWaitUntilTime("00:05"))
+    assertFalse(RewardZoneEngine.isValidWaitUntilTime("25:00"))
+    assertFalse(RewardZoneEngine.isValidWaitUntilTime("3:30"))
+    assertEquals("wait until \"15:30\"", RewardZoneEngine.formatWaitUntilHeading("15:30"))
+
+    // 2026-12-29T15:00:00Z (London GMT = UTC+0) -> 15:30 is 30 min remaining
+    val baseMs = java.time.Instant.parse("2026-12-29T15:00:00Z").toEpochMilli()
+    assertEquals("30 min remaining", RewardZoneEngine.computeWaitUntilCountdown("15:30", baseMs))
+    assertEquals("1 hr 15 min remaining", RewardZoneEngine.computeWaitUntilCountdown("16:15", baseMs))
+    assertEquals("It's time ✦", RewardZoneEngine.computeWaitUntilCountdown("14:55", baseMs))
+  }
 }

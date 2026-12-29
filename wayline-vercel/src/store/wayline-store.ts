@@ -8,7 +8,11 @@ import {
   splitPolylineByFraction,
 } from '@/domain/navigation-3d';
 import { applyManualConfirmation } from '@/domain/rerouting';
-import { evaluateRewardZoneUpdate } from '@/domain/reward-zone';
+import {
+  EMPTY_REWARD_CONFIG,
+  evaluateRewardZoneUpdate,
+  type RewardLiveConfig,
+} from '@/domain/reward-zone';
 import { isTransitLeg } from '@/domain/scoring';
 import type {
   AppSettings,
@@ -115,6 +119,7 @@ export interface WaylineState {
   rewardUnlockedZoneIds: string[];
   rewardActiveZoneId: string | null;
   rewardPopupVisible: boolean;
+  rewardConfig: RewardLiveConfig;
 
   // Actions
   hydrateFromStorage: () => Promise<void>;
@@ -179,7 +184,9 @@ export interface WaylineState {
   clearAllHistory: () => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => void;
   openRewardPopup: () => void;
+  previewRewardPopup: () => void;
   dismissRewardPopup: () => void;
+  setRewardConfig: (config: RewardLiveConfig) => void;
   resetRewardState: () => void;
 }
 
@@ -237,6 +244,7 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
   rewardUnlockedZoneIds: [],
   rewardActiveZoneId: null,
   rewardPopupVisible: false,
+  rewardConfig: EMPTY_REWARD_CONFIG,
 
   hydrateFromStorage: async () => {
     const settings = loadSettings();
@@ -1044,7 +1052,11 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
       state.rewardUnlockedZoneIds.length > 0 ? { rewardPopupVisible: true } : state
     ),
 
+  previewRewardPopup: () => set({ rewardPopupVisible: true }),
+
   dismissRewardPopup: () => set({ rewardPopupVisible: false }),
+
+  setRewardConfig: (rewardConfig) => set({ rewardConfig }),
 
   resetRewardState: () => {
     clearRewardUnlockedZones();

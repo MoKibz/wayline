@@ -41,6 +41,7 @@ import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.PositionSource
 import uk.wayline.app.domain.RecentTripModel
 import uk.wayline.app.domain.RerouteNotice
+import uk.wayline.app.domain.RewardLiveConfig
 import uk.wayline.app.domain.RewardZoneEngine
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedPlaceModel
@@ -81,7 +82,7 @@ enum class OverlaySheet {
 data class WaylineUiState(
   val surface: DockSurface = DockSurface.IDLE,
   val overlay: OverlaySheet = OverlaySheet.NONE,
-  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val themeMode: ThemeMode = ThemeMode.LIGHT,
   val is3D: Boolean = true,
   val reducedMotion: Boolean = false,
   val defaultFilter: RouteFilter = RouteFilter.FASTEST,
@@ -145,7 +146,13 @@ data class WaylineUiState(
   // Special British Library / E7 9DY arrival reward state
   val rewardUnlockedZoneIds: Set<String> = emptySet(),
   val rewardActiveZoneId: String? = null,
-  val rewardPopupVisible: Boolean = false
+  val rewardPopupVisible: Boolean = false,
+  val rewardConfig: RewardLiveConfig = RewardLiveConfig(),
+  val showCreatorDialog: Boolean = false,
+  val creatorUnlockedPin: String? = null,
+  val creatorBusy: Boolean = false,
+  val creatorError: String? = null,
+  val creatorSavedNotice: String? = null
 ) {
   val rewardUnlocked: Boolean
     get() = rewardUnlockedZoneIds.isNotEmpty()
@@ -206,6 +213,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
   private var networkLoopJob: Job? = null
   private var gpsLoopJob: Job? = null
   private var stopBoardLoopJob: Job? = null
+  private var rewardConfigLoopJob: Job? = null
   private var lastNearbyAnchor: GeoPoint? = null
   private var listenerRegistered = false
   private var compassRegistered = false
@@ -275,6 +283,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     startCompassUpdates()
     refreshLineBoard()
     refreshNearbyStops(force = true)
+    refreshRewardConfig()
     startBackgroundNetworkLoop()
     // Restore active journey after OS process kill / offline tunnel restart (6-hour TTL)
     store.loadActiveTrip()?.let { restored ->
@@ -305,6 +314,7 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     monitorJob?.cancel()
     undergroundTickerJob?.cancel()
     stopBoardLoopJob?.cancel()
+    rewardConfigLoopJob?.cancel()
     runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
     super.onCleared()
   }
@@ -551,6 +561,8 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
     )
     if (rewardEval.newlyTriggered) {
       store.saveRewardUnlockedZones(rewardEval.unlockedZoneIds)
+      refreshRewardConfig()
+      ensureRewardConfigPolling()
     }
 
     _state.update { s ->
@@ -1896,10 +1908,127 @@ class WaylineViewModel(application: Application) : AndroidViewModel(application)
 
   fun openRewardPopup() {
     _state.update { if (it.rewardUnlocked) it.copy(rewardPopupVisible = true) else it }
+    refreshRewardConfig()
+    ensureRewardConfigPolling()
+  }
+
+  fun previewRewardPopup() {
+    _state.update { it.copy(showCreatorDialog = false, rewardPopupVisible = true) }
+    refreshRewardConfig()
+    ensureRewardConfigPolling()
   }
 
   fun dismissRewardPopup() {
+    rewardConfigLoopJob?.cancel()
     _state.update { it.copy(rewardPopupVisible = false) }
+  }
+
+  fun refreshRewardConfig() {
+    if (!_state.value.isOnline) return
+    viewModelScope.launch {
+      repo.fetchRewardConfig().onSuccess { cfg ->
+        _state.update { it.copy(rewardConfig = cfg) }
+      }
+    }
+  }
+
+  private fun ensureRewardConfigPolling() {
+    rewardConfigLoopJob?.cancel()
+    rewardConfigLoopJob = viewModelScope.launch {
+      while (isActive && _state.value.rewardPopupVisible) {
+        delay(12_000L)
+        if (!isInForeground || !_state.value.isOnline) continue
+        repo.fetchRewardConfig().onSuccess { cfg ->
+          _state.update { it.copy(rewardConfig = cfg) }
+        }
+      }
+    }
+  }
+
+  fun openCreatorDialog() {
+    _state.update {
+      it.copy(
+        overlay = OverlaySheet.NONE,
+        showCreatorDialog = true,
+        creatorError = null,
+        creatorSavedNotice = null
+      )
+    }
+    refreshRewardConfig()
+  }
+
+  fun closeCreatorDialog() {
+    _state.update {
+      it.copy(
+        showCreatorDialog = false,
+        creatorError = null,
+        creatorSavedNotice = null
+      )
+    }
+  }
+
+  fun unlockCreatorDialog(pin: String) {
+    val cleaned = pin.trim()
+    if (cleaned.length < 4) {
+      _state.update { it.copy(creatorError = "Enter your creator passcode.") }
+      return
+    }
+    viewModelScope.launch {
+      _state.update { it.copy(creatorBusy = true, creatorError = null) }
+      val res = repo.saveRewardConfig(pin = cleaned, verifyOnly = true)
+      res.onSuccess { cfg ->
+        _state.update {
+          it.copy(
+            creatorBusy = false,
+            creatorUnlockedPin = cleaned,
+            rewardConfig = cfg,
+            creatorError = null
+          )
+        }
+      }.onFailure { err ->
+        _state.update {
+          it.copy(
+            creatorBusy = false,
+            creatorError = err.message ?: "Incorrect passcode."
+          )
+        }
+      }
+    }
+  }
+
+  fun saveCreatorRewardConfig(waitUntil: String?, customText: String) {
+    val pin = _state.value.creatorUnlockedPin ?: return
+    val cleanedWait = waitUntil?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanedWait != null && !RewardZoneEngine.isValidWaitUntilTime(cleanedWait)) {
+      _state.update { it.copy(creatorError = "Time must be 24-hour HH:mm (e.g. 15:30).") }
+      return
+    }
+    viewModelScope.launch {
+      _state.update { it.copy(creatorBusy = true, creatorError = null, creatorSavedNotice = null) }
+      val res = repo.saveRewardConfig(
+        pin = pin,
+        waitUntil = cleanedWait,
+        customText = customText.trim().take(280),
+        verifyOnly = false
+      )
+      res.onSuccess { cfg ->
+        _state.update {
+          it.copy(
+            creatorBusy = false,
+            rewardConfig = cfg,
+            creatorError = null,
+            creatorSavedNotice = "Saved & live on your partner's app ✓"
+          )
+        }
+      }.onFailure { err ->
+        _state.update {
+          it.copy(
+            creatorBusy = false,
+            creatorError = err.message ?: "Unable to save right now."
+          )
+        }
+      }
+    }
   }
 
   fun wipePrivacyData() {

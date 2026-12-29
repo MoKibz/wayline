@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
+    "@vercel/blob": "^3.0.1",
     "idb-keyval": "^6.2.2",
     "lucide-react": "^1.91.0",
     "maplibre-gl": "^6.22.0",

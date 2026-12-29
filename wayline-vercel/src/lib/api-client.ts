@@ -15,6 +15,7 @@ import type {
   TransportLine,
   TransportMode,
 } from '@/domain/types';
+import type { RewardLiveConfig } from '@/domain/reward-zone';
 import type { PlanJourneysResult } from '@/server/journey-service';
 
 export class ApiClientError extends Error {
@@ -196,5 +197,31 @@ export const waylineApi = {
       activeDisruptionsCount: number;
       checkedAt: string;
     }>('/api/status', { signal });
+  },
+
+  getRewardConfig(signal?: AbortSignal) {
+    return requestJson<{
+      ok: boolean;
+      config: RewardLiveConfig;
+    }>('/api/reward/config', {
+      cache: 'no-store',
+      signal,
+    });
+  },
+
+  saveRewardConfig(payload: {
+    pin: string;
+    verifyOnly?: boolean;
+    waitUntil?: string | null;
+    customText?: string;
+  }) {
+    return requestJson<{
+      ok: boolean;
+      authorized?: boolean;
+      config: RewardLiveConfig;
+    }>('/api/reward/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

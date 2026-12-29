@@ -1,5 +1,6 @@
 'use client';
 
+import { useRef } from 'react';
 import { Download, Trash2 } from 'lucide-react';
 import type {
   AppSettings,
@@ -41,6 +42,7 @@ export function SettingsAndSavedDialog({
   onDeleteHistory,
   onInstallApp,
   onClearAllData,
+  onOpenCreatorMenu,
 }: {
   open: boolean;
   settings: AppSettings;
@@ -62,7 +64,26 @@ export function SettingsAndSavedDialog({
   onDeleteHistory: (id: string) => void;
   onInstallApp: () => void;
   onClearAllData: () => void;
+  onOpenCreatorMenu?: () => void;
 }) {
+  const tapCountRef = useRef(0);
+  const lastTapMsRef = useRef(0);
+
+  const handleAttributionTap = () => {
+    if (!onOpenCreatorMenu) return;
+    const now = Date.now();
+    if (now - lastTapMsRef.current > 2500) {
+      tapCountRef.current = 1;
+    } else {
+      tapCountRef.current += 1;
+    }
+    lastTapMsRef.current = now;
+    if (tapCountRef.current >= 5) {
+      tapCountRef.current = 0;
+      onOpenCreatorMenu();
+    }
+  };
+
   return (
     <NativeModalDialog open={open} onClose={onClose} title="Settings & saved">
       <div className="flex flex-col gap-4">
@@ -296,9 +317,14 @@ export function SettingsAndSavedDialog({
         )}
 
         <div className="flex items-center justify-between pt-2">
-          <span className="text-[11px] text-[var(--wl-muted)]">
+          <button
+            type="button"
+            onClick={handleAttributionTap}
+            data-testid="settings-attribution-footer"
+            className="select-none bg-transparent p-0 text-left text-[11px] text-[var(--wl-muted)]"
+          >
             Powered by TfL Open Data · OpenFreeMap
-          </span>
+          </button>
           {(savedPlaces.length > 0 || history.length > 0) && (
             <button
               type="button"

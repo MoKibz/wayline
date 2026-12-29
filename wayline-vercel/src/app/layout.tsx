@@ -51,12 +51,12 @@ export const viewport: Viewport = {
 };
 
 // Synchronous FOUC prevention script placed right after <meta name="color-scheme">
-// Respects OS preference by default ('light dark') per modern-web-guidance `dark-mode-toggle`
+// Defaults cleanly to light mode unless the user explicitly chose dark or system
 const colorSchemeInitScript = `
 try {
   var stored = localStorage.getItem('color-scheme');
   var meta = document.querySelector('meta[name="color-scheme"]');
-  if (meta) meta.content = (stored === 'dark' || stored === 'light') ? stored : 'light dark';
+  if (meta) meta.content = (stored === 'dark' || stored === 'light') ? stored : (stored === 'system' ? 'light dark' : 'light');
 } catch (e) {}
 `;
 
@@ -72,7 +72,7 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
-        <meta name="color-scheme" content="light dark" />
+        <meta name="color-scheme" content="light" />
         <script
           dangerouslySetInnerHTML={{ __html: colorSchemeInitScript }}
         />

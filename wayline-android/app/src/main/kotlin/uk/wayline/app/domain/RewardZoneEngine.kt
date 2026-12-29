@@ -1,9 +1,19 @@
 package uk.wayline.app.domain
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class RewardLiveConfig(
+  val waitUntil: String? = null,
+  val customText: String = "",
+  val updatedAt: String? = null
+)
 
 data class RewardZone(
   val id: String,
@@ -56,6 +66,48 @@ object RewardZoneEngine {
   )
 
   val TARGET_ZONES: List<RewardZone> = listOf(BRITISH_LIBRARY, E7_9DY)
+
+  private val HH_MM_REGEX = Regex("^([01]\\d|2[0-3]):([0-5]\\d)$")
+  private val LONDON_ZONE = ZoneId.of("Europe/London")
+  private val HH_MM_FMT = DateTimeFormatter.ofPattern("HH:mm")
+
+  fun isValidWaitUntilTime(value: String?): Boolean {
+    if (value.isNullOrBlank()) return false
+    return HH_MM_REGEX.matches(value.trim())
+  }
+
+  fun formatWaitUntilHeading(waitUntil: String): String =
+    "wait until \"${waitUntil.trim()}\""
+
+  fun computeWaitUntilCountdown(
+    waitUntil: String?,
+    nowMs: Long = System.currentTimeMillis()
+  ): String? {
+    if (waitUntil.isNullOrBlank()) return null
+    val match = HH_MM_REGEX.matchEntire(waitUntil.trim()) ?: return null
+    val targetMin = match.groupValues[1].toInt() * 60 + match.groupValues[2].toInt()
+    val londonNow = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), LONDON_ZONE)
+    val nowMin = londonNow.hour * 60 + londonNow.minute
+
+    var diff = targetMin - nowMin
+    if (diff < -720) diff += 1440
+    if (diff > 720) diff -= 1440
+
+    if (diff <= 0) return if (diff >= -240) "It's time ✦" else null
+    if (diff < 60) return "$diff min remaining"
+    val hrs = diff / 60
+    val mins = diff % 60
+    return if (mins == 0) "$hrs hr remaining" else "$hrs hr $mins min remaining"
+  }
+
+  fun londonTimePlusMinutes(
+    offsetMinutes: Long,
+    nowMs: Long = System.currentTimeMillis()
+  ): String {
+    val dt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), LONDON_ZONE)
+      .plusMinutes(offsetMinutes)
+    return dt.format(HH_MM_FMT)
+  }
 
   fun zoneById(id: String?): RewardZone? = TARGET_ZONES.firstOrNull { it.id == id }
 

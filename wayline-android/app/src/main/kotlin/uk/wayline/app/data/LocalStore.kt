@@ -18,8 +18,8 @@ class LocalStore(private val context: Context) {
   private val json = Json { ignoreUnknownKeys = true }
 
   fun loadTheme(): ThemeMode =
-    runCatching { ThemeMode.valueOf(prefs.getString("theme", ThemeMode.SYSTEM.name)!!) }
-      .getOrDefault(ThemeMode.SYSTEM)
+    runCatching { ThemeMode.valueOf(prefs.getString("theme", ThemeMode.LIGHT.name)!!) }
+      .getOrDefault(ThemeMode.LIGHT)
 
   fun saveTheme(mode: ThemeMode) {
     prefs.edit().putString("theme", mode.name).apply()

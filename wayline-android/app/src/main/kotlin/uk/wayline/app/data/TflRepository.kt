@@ -36,6 +36,7 @@ import uk.wayline.app.domain.LineStatusItem
 import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
 import uk.wayline.app.domain.ReplacementStop
+import uk.wayline.app.domain.RewardLiveConfig
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.StopBoardModel
 import uk.wayline.app.domain.StopHealth
@@ -825,5 +826,76 @@ class TflRepository(
 
   private fun cleanLineTitle(raw: String): String {
     return raw.replace(Regex("\\s+line$", RegexOption.IGNORE_CASE), "").trim()
+  }
+
+  suspend fun fetchRewardConfig(): Result<RewardLiveConfig> = withContext(Dispatchers.IO) {
+    runCatching {
+      val req = Request.Builder()
+        .url("$baseUrl/api/reward/config")
+        .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
+        .get()
+        .build()
+      client.newCall(req).execute().use { res ->
+        val body = res.body?.string().orEmpty()
+        if (!res.isSuccessful) error("HTTP ${res.code}")
+        val root = json.parseToJsonElement(body).jsonObject
+        parseRewardLiveConfig(root["config"]?.jsonObject)
+      }
+    }
+  }
+
+  suspend fun saveRewardConfig(
+    pin: String,
+    waitUntil: String? = null,
+    customText: String = "",
+    verifyOnly: Boolean = false
+  ): Result<RewardLiveConfig> = withContext(Dispatchers.IO) {
+    runCatching {
+      val payload = buildJsonObject {
+        put("pin", pin)
+        put("verifyOnly", verifyOnly)
+        if (!verifyOnly) {
+          if (waitUntil.isNullOrBlank()) {
+            put("waitUntil", kotlinx.serialization.json.JsonNull)
+          } else {
+            put("waitUntil", waitUntil.trim())
+          }
+          put("customText", customText.trim().take(280))
+        }
+      }
+      val req = Request.Builder()
+        .url("$baseUrl/api/reward/config")
+        .header("Accept", "application/json")
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .build()
+      client.newCall(req).execute().use { res ->
+        val body = res.body?.string().orEmpty()
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+        if (!res.isSuccessful) {
+          val msg = root?.get("error")?.jsonPrimitive?.content ?: "Unable to save (HTTP ${res.code})"
+          error(msg)
+        }
+        parseRewardLiveConfig(root?.get("config")?.jsonObject)
+      }
+    }
+  }
+
+  private fun parseRewardLiveConfig(obj: JsonObject?): RewardLiveConfig {
+    if (obj == null) return RewardLiveConfig()
+    val rawWait = obj["waitUntil"]?.let {
+      if (it is JsonPrimitive && it.isString) it.content.takeIf(String::isNotBlank) else null
+    }
+    val rawText = obj["customText"]?.let {
+      if (it is JsonPrimitive && it.isString) it.content else ""
+    }.orEmpty()
+    val rawUpdated = obj["updatedAt"]?.let {
+      if (it is JsonPrimitive && it.isString) it.content else null
+    }
+    return RewardLiveConfig(
+      waitUntil = rawWait,
+      customText = rawText,
+      updatedAt = rawUpdated
+    )
   }
 }

@@ -35,11 +35,7 @@ export function applyColorSchemeToDocument(theme: AppSettings['theme']): void {
     meta.setAttribute('content', metaValue);
   }
   try {
-    if (theme === 'system') {
-      localStorage.removeItem(LS_KEYS.COLOR_SCHEME);
-    } else {
-      localStorage.setItem(LS_KEYS.COLOR_SCHEME, theme);
-    }
+    localStorage.setItem(LS_KEYS.COLOR_SCHEME, theme);
   } catch {
     // Ignore storage quota / private browsing errors
   }

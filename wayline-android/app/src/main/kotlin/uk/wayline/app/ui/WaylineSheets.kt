@@ -21,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -134,6 +135,8 @@ import uk.wayline.app.domain.DepartureMode
 import uk.wayline.app.domain.JourneyModel
 import uk.wayline.app.domain.NearbyStopModel
 import uk.wayline.app.domain.PlaceItem
+import uk.wayline.app.domain.RewardLiveConfig
+import uk.wayline.app.domain.RewardZoneEngine
 import uk.wayline.app.domain.RouteFilter
 import uk.wayline.app.domain.SavedSlot
 import uk.wayline.app.domain.StopBoardModel
@@ -495,9 +498,12 @@ internal fun SavedAndSettingsSheet(
   onSelectSavedPlace: (PlaceItem) -> Unit,
   onDeleteSaved: (String) -> Unit,
   onDeleteRecent: (String) -> Unit,
-  onWipeData: () -> Unit
+  onWipeData: () -> Unit,
+  onOpenCreatorMenu: () -> Unit = {}
 ) {
   val palette = LocalWaylinePalette.current
+  var attributionTapCount by remember { mutableIntStateOf(0) }
+  var lastAttributionTapMs by remember { mutableStateOf(0L) }
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -790,7 +796,23 @@ internal fun SavedAndSettingsSheet(
       Text(
         text = "Powered by TfL Open Data · OpenFreeMap",
         style = MaterialTheme.typography.labelSmall,
-        color = palette.subtle
+        color = palette.subtle,
+        modifier = Modifier.clickable(
+          interactionSource = remember { MutableInteractionSource() },
+          indication = null
+        ) {
+          val now = System.currentTimeMillis()
+          if (now - lastAttributionTapMs > 2500L) {
+            attributionTapCount = 1
+          } else {
+            attributionTapCount += 1
+          }
+          lastAttributionTapMs = now
+          if (attributionTapCount >= 5) {
+            attributionTapCount = 0
+            onOpenCreatorMenu()
+          }
+        }
       )
 
       if (state.savedPlaces.isNotEmpty() || state.recentTrips.isNotEmpty()) {

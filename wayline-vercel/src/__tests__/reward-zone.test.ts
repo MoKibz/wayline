@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '@/domain/constants';
 import {
   BRITISH_LIBRARY_ZONE,
   E7_9DY_ZONE,
   REWARD_MESSAGE,
+  computeWaitUntilCountdown,
   distanceToRewardZoneMetres,
   evaluateRewardZoneUpdate,
   findMatchingRewardZone,
+  formatWaitUntilHeading,
+  isValidWaitUntilTime,
 } from '@/domain/reward-zone';
+import { GET as getRewardConfigRoute, POST as postRewardConfigRoute } from '@/app/api/reward/config/route';
+import { resetMemoryRewardConfigForTests } from '@/server/reward-config-store';
 import { useWaylineStore } from '@/store/wayline-store';
 
 describe('British Library & E7 9DY 100m Reward Zone Geofence', () => {
@@ -167,5 +173,65 @@ describe('British Library & E7 9DY 100m Reward Zone Geofence', () => {
       expect(useWaylineStore.getState().rewardUnlockedZoneIds).toContain('e7_9dy');
       useWaylineStore.getState().resetRewardState();
     });
+  });
+
+  it('defaults app theme to light mode and validates/formats wait until hh:mm timer & countdown', () => {
+    expect(DEFAULT_SETTINGS.theme).toBe('light');
+    expect(isValidWaitUntilTime('15:30')).toBe(true);
+    expect(isValidWaitUntilTime('09:05')).toBe(true);
+    expect(isValidWaitUntilTime('25:10')).toBe(false);
+    expect(isValidWaitUntilTime('5:00')).toBe(false);
+    expect(formatWaitUntilHeading('15:30')).toBe('wait until "15:30"');
+
+    // 2026-12-29T15:00:00Z (Europe/London GMT)
+    const nowMs = Date.parse('2026-12-29T15:00:00Z');
+    expect(computeWaitUntilCountdown('15:30', nowMs)).toBe('30 min remaining');
+    expect(computeWaitUntilCountdown('16:15', nowMs)).toBe('1 hr 15 min remaining');
+    expect(computeWaitUntilCountdown('14:55', nowMs)).toBe("It's time ✦");
+  });
+
+  it('protects POST /api/reward/config with creator PIN and syncs live waitUntil + customText via GET', async () => {
+    resetMemoryRewardConfigForTests();
+
+    // Rejects wrong PIN with 401
+    const badRes = await postRewardConfigRoute(
+      new Request('http://localhost/api/reward/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '10.0.0.1' },
+        body: JSON.stringify({ pin: '000000', waitUntil: '16:00', customText: 'hack' }),
+      })
+    );
+    expect(badRes.status).toBe(401);
+
+    // Accepts valid creator PIN and saves timer + custom text
+    const goodRes = await postRewardConfigRoute(
+      new Request('http://localhost/api/reward/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '10.0.0.2' },
+        body: JSON.stringify({
+          pin: '513147',
+          waitUntil: '16:45',
+          customText: 'Meet me by the entrance bench, wearing your favourite coat',
+        }),
+      })
+    );
+    expect(goodRes.status).toBe(200);
+    const saved = await goodRes.json();
+    expect(saved.config.waitUntil).toBe('16:45');
+    expect(saved.config.customText).toBe(
+      'Meet me by the entrance bench, wearing your favourite coat'
+    );
+
+    // Public GET immediately serves the live config without leaking any secret
+    const getRes = await getRewardConfigRoute();
+    expect(getRes.status).toBe(200);
+    const fetched = await getRes.json();
+    expect(fetched.config.waitUntil).toBe('16:45');
+    expect(fetched.config.customText).toBe(
+      'Meet me by the entrance bench, wearing your favourite coat'
+    );
+    expect(JSON.stringify(fetched)).not.toContain('513147');
+
+    resetMemoryRewardConfigForTests();
   });
 });

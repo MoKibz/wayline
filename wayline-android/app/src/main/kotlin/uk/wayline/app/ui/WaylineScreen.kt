@@ -154,6 +154,7 @@ import uk.wayline.app.domain.TransportMode
 import uk.wayline.app.domain.TripPhase
 import uk.wayline.app.ui.components.ActiveWalkTurnStrip
 import uk.wayline.app.ui.components.ClosureDetourStrip
+import uk.wayline.app.ui.components.CreatorRewardDialog
 import uk.wayline.app.ui.components.FareBadge
 import uk.wayline.app.ui.components.LineColorPill
 import uk.wayline.app.ui.components.LondonStopDisc
@@ -564,7 +565,8 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
             onSelectSavedPlace = viewModel::routeToSavedPlace,
             onDeleteSaved = viewModel::deleteSavedPlace,
             onDeleteRecent = viewModel::deleteRecentTrip,
-            onWipeData = viewModel::wipePrivacyData
+            onWipeData = viewModel::wipePrivacyData,
+            onOpenCreatorMenu = viewModel::openCreatorDialog
           )
           OverlaySheet.NEARBY_STOPS -> NearbyStopsSheet(
             stops = state.nearbyStops,
@@ -609,13 +611,29 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
         }
       )
     }
-    // 7. DECORATED ANIMATED ARRIVAL REWARD POPUP (Pink Roses, Satin Bows & Orbiting Butterflies)
+    // 7. HIDDEN CREATOR-ONLY MESSAGE & TIMER CONTROL DIALOG
+    if (state.showCreatorDialog) {
+      CreatorRewardDialog(
+        currentConfig = state.rewardConfig,
+        unlockedPin = state.creatorUnlockedPin,
+        busy = state.creatorBusy,
+        error = state.creatorError,
+        savedNotice = state.creatorSavedNotice,
+        onUnlock = viewModel::unlockCreatorDialog,
+        onSave = viewModel::saveCreatorRewardConfig,
+        onPreview = viewModel::previewRewardPopup,
+        onDismiss = viewModel::closeCreatorDialog
+      )
+    }
+
+    // 8. TRUE 3D DECORATED ANIMATED ARRIVAL REWARD POPUP (Protruding Roses, Watercolor Bow, 3D Orbiting Butterflies)
     AnimatedVisibility(
       visible = state.rewardPopupVisible,
       enter = if (state.reducedMotion) EnterTransition.None else fadeIn(tween(220)),
       exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(180))
     ) {
       RewardFloralPopup(
+        config = state.rewardConfig,
         isDark = palette.isDark,
         reducedMotion = state.reducedMotion,
         onDismiss = viewModel::dismissRewardPopup

@@ -17,6 +17,79 @@ export interface RewardZoneEvaluation {
   newlyTriggered: boolean;
 }
 
+export interface RewardLiveConfig {
+  /** Optional 24-hour Europe/London time string "HH:mm" (e.g. "15:30") */
+  waitUntil: string | null;
+  /** Optional custom note displayed beneath the timer */
+  customText: string;
+  /** ISO timestamp of last cloud update */
+  updatedAt: string | null;
+}
+
+export const EMPTY_REWARD_CONFIG: RewardLiveConfig = {
+  waitUntil: null,
+  customText: '',
+  updatedAt: null,
+};
+
+const HH_MM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function isValidWaitUntilTime(value?: string | null): boolean {
+  if (!value) return false;
+  return HH_MM_REGEX.test(value.trim());
+}
+
+export function formatWaitUntilHeading(waitUntil: string): string {
+  return `wait until "${waitUntil.trim()}"`;
+}
+
+/**
+ * Computes a warm human-readable countdown label for a 24-hour HH:mm target in Europe/London.
+ */
+export function computeWaitUntilCountdown(
+  waitUntil?: string | null,
+  nowMs: number = Date.now()
+): string | null {
+  if (!waitUntil || !isValidWaitUntilTime(waitUntil)) return null;
+  const match = HH_MM_REGEX.exec(waitUntil.trim());
+  if (!match) return null;
+  const targetMin = Number(match[1]) * 60 + Number(match[2]);
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'Europe/London',
+  }).formatToParts(new Date(nowMs));
+  const curH = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const curM = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const nowMin = curH * 60 + curM;
+
+  let diff = targetMin - nowMin;
+  // Handle late-night wrap across midnight gently (e.g. 23:50 -> 00:15)
+  if (diff < -720) diff += 1440;
+  if (diff > 720) diff -= 1440;
+
+  if (diff <= 0) return diff >= -240 ? "It's time ✦" : null;
+  if (diff < 60) return `${diff} min remaining`;
+  const hrs = Math.floor(diff / 60);
+  const mins = diff % 60;
+  return mins === 0 ? `${hrs} hr remaining` : `${hrs} hr ${mins} min remaining`;
+}
+
+export function getLondonTimePlusMinutes(offsetMinutes: number, nowMs: number = Date.now()): string {
+  const d = new Date(nowMs + offsetMinutes * 60_000);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'Europe/London',
+  }).formatToParts(d);
+  const hh = parts.find((p) => p.type === 'hour')?.value ?? '12';
+  const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${hh}:${mm}`;
+}
+
 export const REWARD_MESSAGE =
   'welcome you are in the right place just a bit of time and you shall get ur reward';
 
