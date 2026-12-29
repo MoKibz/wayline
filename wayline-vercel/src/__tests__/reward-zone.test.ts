@@ -16,29 +16,26 @@ describe('British Library & E7 9DY 100m Reward Zone Geofence', () => {
     );
   });
 
-  it('triggers inside the British Library building footprint (0m) and within 100m of its perimeter, but not outside 100m', () => {
-    // Inside British Library (center & Euston Rd entrance inside footprint)
+  it('triggers within 100m radius of the exact British Library coordinate (51°31\'47.60"N 0°07\'39.72"W) and not outside 100m', () => {
+    // Exact British Library coordinate: (51.529889, -0.127700)
     expect(
-      distanceToRewardZoneMetres({ lat: 51.529802, lon: -0.127537 }, BRITISH_LIBRARY_ZONE)
+      distanceToRewardZoneMetres({ lat: 51.529889, lon: -0.1277 }, BRITISH_LIBRARY_ZONE)
     ).toBe(0);
-    expect(
-      distanceToRewardZoneMetres({ lat: 51.5289, lon: -0.1275 }, BRITISH_LIBRARY_ZONE)
-    ).toBe(0);
-    expect(findMatchingRewardZone({ lat: 51.529802, lon: -0.127537 })?.id).toBe(
+    expect(findMatchingRewardZone({ lat: 51.529889, lon: -0.1277 })?.id).toBe(
       'british_library'
     );
 
-    // ~65m south of British Library south boundary (51.528769 - 0.00058 ≈ 64.5m) -> inside 100m radius
-    const within100m = { lat: 51.52819, lon: -0.1275 };
-    const distWithin = distanceToRewardZoneMetres(within100m, BRITISH_LIBRARY_ZONE);
-    expect(distWithin).toBeGreaterThan(50);
+    // ~75m south of exact pin -> inside 100m radius
+    const within75m = { lat: 51.52921, lon: -0.1277 };
+    const distWithin = distanceToRewardZoneMetres(within75m, BRITISH_LIBRARY_ZONE);
+    expect(distWithin).toBeGreaterThan(60);
     expect(distWithin).toBeLessThanOrEqual(100);
-    expect(findMatchingRewardZone(within100m)?.id).toBe('british_library');
+    expect(findMatchingRewardZone(within75m)?.id).toBe('british_library');
 
-    // ~160m south of British Library south boundary -> outside 100m radius
-    const outside100m = { lat: 51.5273, lon: -0.1275 };
-    expect(distanceToRewardZoneMetres(outside100m, BRITISH_LIBRARY_ZONE)).toBeGreaterThan(100);
-    expect(findMatchingRewardZone(outside100m)).toBeNull();
+    // ~140m south of exact pin -> outside 100m radius
+    const outside140m = { lat: 51.52862, lon: -0.1277 };
+    expect(distanceToRewardZoneMetres(outside140m, BRITISH_LIBRARY_ZONE)).toBeGreaterThan(100);
+    expect(findMatchingRewardZone(outside140m)).toBeNull();
   });
 
   it('triggers at postcode E7 9DY (51.554635, 0.015711) and within 100m radius, but not outside 100m', () => {
@@ -155,7 +152,20 @@ describe('British Library & E7 9DY 100m Reward Zone Geofence', () => {
     useWaylineStore.getState().openRewardPopup();
     expect(useWaylineStore.getState().rewardPopupVisible).toBe(true);
 
-    // Clean up store for subsequent test suites
+    // Async hydrateFromStorage must never wipe an in-flight GPS unlock
     useWaylineStore.getState().resetRewardState();
+    const hydratePromise = useWaylineStore.getState().hydrateFromStorage();
+    useWaylineStore.getState().onLiveGpsCoordinate({
+      lat: 51.554635,
+      lon: 0.015711,
+      accuracy: 16,
+    });
+    return hydratePromise.then(() => {
+      expect(useWaylineStore.getState().rewardUnlockedZoneIds).toContain('e7_9dy');
+      useWaylineStore.getState().dismissRewardPopup();
+      expect(useWaylineStore.getState().rewardPopupVisible).toBe(false);
+      expect(useWaylineStore.getState().rewardUnlockedZoneIds).toContain('e7_9dy');
+      useWaylineStore.getState().resetRewardState();
+    });
   });
 });

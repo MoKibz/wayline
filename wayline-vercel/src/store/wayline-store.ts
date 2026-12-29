@@ -249,13 +249,16 @@ export const useWaylineStore = create<WaylineState>((set, get) => ({
     ]);
 
     applyColorSchemeToDocument(settings.theme);
+    const mergedUnlocked = [
+      ...new Set([...rewardUnlockedZoneIds, ...get().rewardUnlockedZoneIds]),
+    ];
 
     set({
       hydrated: true,
       settings,
       savedPlaces,
       recentLocations,
-      rewardUnlockedZoneIds,
+      rewardUnlockedZoneIds: mergedUnlocked,
       history,
       preferences: {
         ...DEFAULT_PREFERENCES,

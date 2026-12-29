@@ -44,7 +44,6 @@ import {
 import { formatDistanceMetres, haversineMetres } from '@/domain/geo';
 import { isRailMode, resolveActiveVehiclePose } from '@/domain/navigation-3d';
 import { resolveReplanOrigin } from '@/domain/rerouting';
-import { getRewardZoneById } from '@/domain/reward-zone';
 import type {
   Journey,
   Location,
@@ -162,7 +161,6 @@ function WaylineWorkspace() {
   const previewExpanded = useWaylineStore((s) => s.previewExpanded);
   const activeExpanded = useWaylineStore((s) => s.activeExpanded);
   const rewardUnlockedZoneIds = useWaylineStore((s) => s.rewardUnlockedZoneIds);
-  const rewardActiveZoneId = useWaylineStore((s) => s.rewardActiveZoneId);
   const rewardPopupVisible = useWaylineStore((s) => s.rewardPopupVisible);
 
   const hydrateFromStorage = useWaylineStore((s) => s.hydrateFromStorage);
@@ -195,10 +193,6 @@ function WaylineWorkspace() {
   const resetRewardState = useWaylineStore((s) => s.resetRewardState);
 
   const rewardUnlocked = rewardUnlockedZoneIds.length > 0;
-  const rewardZoneLabel =
-    getRewardZoneById(rewardActiveZoneId)?.label ??
-    getRewardZoneById(rewardUnlockedZoneIds[rewardUnlockedZoneIds.length - 1])?.label ??
-    null;
   const onLiveGpsCoordinate = useWaylineStore((s) => s.onLiveGpsCoordinate);
   const setLocationPermission = useWaylineStore((s) => s.setLocationPermission);
   const useLiveOrigin = useWaylineStore((s) => s.useLiveOrigin);
@@ -1023,7 +1017,6 @@ function WaylineWorkspace() {
         >
           {rewardUnlocked && !rewardPopupVisible && (
             <RewardTopReopenPill
-              zoneLabel={rewardZoneLabel}
               reducedMotion={reducedMotion}
               onClick={openRewardPopup}
             />
@@ -1324,7 +1317,6 @@ function WaylineWorkspace() {
             <div className="flex flex-col gap-2">
               {rewardUnlocked && !rewardPopupVisible && (
                 <RewardTopReopenPill
-                  zoneLabel={rewardZoneLabel}
                   reducedMotion={reducedMotion}
                   onClick={openRewardPopup}
                 />
@@ -2668,7 +2660,6 @@ function WaylineWorkspace() {
       />
       <RewardFloralPopup
         open={rewardPopupVisible}
-        zoneLabel={rewardZoneLabel}
         reducedMotion={reducedMotion}
         onDismiss={dismissRewardPopup}
       />

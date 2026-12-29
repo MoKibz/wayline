@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -55,13 +58,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,7 +80,14 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import uk.wayline.app.R
 import uk.wayline.app.domain.RewardZoneEngine
+
+private val DancingScriptFamily = FontFamily(
+  Font(R.font.dancing_script_medium, FontWeight.Medium),
+  Font(R.font.dancing_script_semibold, FontWeight.SemiBold),
+  Font(R.font.dancing_script_bold, FontWeight.Bold)
+)
 
 private data class ButterflySpec(
   val phaseOffset: Float,
@@ -95,8 +108,8 @@ private val ORBIT_BUTTERFLIES = listOf(
   ButterflySpec(
     phaseOffset = 0.25f,
     orbitSpeed = 0.56f,
-    radiusXScale = 1.08f,
-    radiusYScale = 1.06f,
+    radiusXScale = 1.07f,
+    radiusYScale = 1.05f,
     wobbleAmp = 14f,
     wobbleFreq = 1.9f,
     flapFreq = 14.5f,
@@ -109,7 +122,7 @@ private val ORBIT_BUTTERFLIES = listOf(
   ButterflySpec(
     phaseOffset = 1.32f,
     orbitSpeed = 0.44f,
-    radiusXScale = 1.15f,
+    radiusXScale = 1.14f,
     radiusYScale = 1.12f,
     wobbleAmp = 18f,
     wobbleFreq = 1.4f,
@@ -137,7 +150,7 @@ private val ORBIT_BUTTERFLIES = listOf(
   ButterflySpec(
     phaseOffset = 3.55f,
     orbitSpeed = 0.49f,
-    radiusXScale = 1.14f,
+    radiusXScale = 1.13f,
     radiusYScale = 1.05f,
     wobbleAmp = 16f,
     wobbleFreq = 1.7f,
@@ -165,7 +178,7 @@ private val ORBIT_BUTTERFLIES = listOf(
   ButterflySpec(
     phaseOffset = 5.55f,
     orbitSpeed = 0.41f,
-    radiusXScale = 1.16f,
+    radiusXScale = 1.15f,
     radiusYScale = 1.09f,
     wobbleAmp = 13f,
     wobbleFreq = 1.5f,
@@ -180,11 +193,10 @@ private val ORBIT_BUTTERFLIES = listOf(
 
 /**
  * Persistent decorated top-of-screen banner pill that remains accessible after the
- * British Library / E7 9DY reward popup is unlocked and dismissed, so the user can reopen it anytime.
+ * reward popup is unlocked and dismissed (never reveals the location name).
  */
 @Composable
 fun RewardTopReopenPill(
-  zoneLabel: String?,
   isDark: Boolean,
   reducedMotion: Boolean,
   onClick: () -> Unit,
@@ -229,37 +241,47 @@ fun RewardTopReopenPill(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 9.dp),
+        .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-      // Mini pink silk bow & rose emblem
-      Canvas(modifier = Modifier.size(26.dp)) {
-        drawPinkRose(
-          center = Offset(size.width * 0.5f, size.height * 0.55f),
-          radius = size.minDimension * 0.36f,
-          leafAngleDeg = -35f
+      // Realistic 3/4 side-angle pink rose spray emblem with mini silk bow
+      Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+        Image(
+          painter = painterResource(id = R.drawable.reward_rose_spray),
+          contentDescription = null,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.size(30.dp)
         )
-        drawSilkBow(
-          center = Offset(size.width * 0.5f, size.height * 0.24f),
-          width = size.width * 0.72f,
-          height = size.height * 0.36f
-        )
+        Canvas(
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .offset(y = (-2).dp)
+            .size(width = 18.dp, height = 10.dp)
+        ) {
+          drawSilkBow(
+            center = Offset(size.width / 2f, size.height * 0.45f),
+            width = size.width * 0.92f,
+            height = size.height * 0.85f
+          )
+        }
       }
 
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = "You're in the right place",
-          style = MaterialTheme.typography.labelLarge.copy(
+          style = MaterialTheme.typography.titleSmall.copy(
+            fontFamily = DancingScriptFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 13.sp
+            fontSize = 18.sp,
+            lineHeight = 20.sp
           ),
           color = titleColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
         Text(
-          text = zoneLabel?.let { "$it · Tap to open reward" } ?: "Tap to view your reward",
+          text = "Tap to view your reward",
           style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
           color = titleColor.copy(alpha = 0.78f),
           maxLines = 1,
@@ -302,12 +324,12 @@ fun RewardTopReopenPill(
 }
 
 /**
- * Decorated animated arrival popup framed with lush pink roses, satin silk bows,
- * and 6 swallowtail butterflies orbiting and fluttering smoothly around the card.
+ * Decorated animated arrival popup featuring realistic 3/4 side-angle botanical pink roses,
+ * satin silk bows, refined cursive typography with clear visual hierarchy, an unobstructed
+ * top-right close (X) button, and 6 swallowtail butterflies orbiting continuously around the card.
  */
 @Composable
 fun RewardFloralPopup(
-  zoneLabel: String?,
   isDark: Boolean,
   reducedMotion: Boolean,
   onDismiss: () -> Unit
@@ -350,23 +372,29 @@ fun RewardFloralPopup(
 
   val cardGradient = if (isDark) {
     Brush.verticalGradient(
-      listOf(Color(0xFF331526), Color(0xFF26101D), Color(0xFF1F0C17))
+      listOf(Color(0xFF331426), Color(0xFF260F1D), Color(0xFF1D0B16))
     )
   } else {
     Brush.verticalGradient(
-      listOf(Color(0xFFFFFAFC), Color(0xFFFFEEF4), Color(0xFFFFE2EE))
+      listOf(Color(0xFFFFFAFC), Color(0xFFFFF0F5), Color(0xFFFFE4EF))
     )
   }
-  val titleInk = if (isDark) Color(0xFFFFF1F6) else Color(0xFF500724)
-  val subtitleInk = if (isDark) Color(0xFFF9A8D4) else Color(0xFF9D174D)
-  val borderRose = if (isDark) Color(0xFFF472B6).copy(alpha = 0.85f) else Color(0xFFF472B6)
-  val innerFrameRose = if (isDark) Color(0xFFFBCFE8).copy(alpha = 0.32f) else Color(0xFFF9A8D4).copy(alpha = 0.85f)
+  val heroInk = if (isDark) Color(0xFFFFF7FA) else Color(0xFF6B0F36)
+  val primaryInk = if (isDark) Color(0xFFFCE7F3) else Color(0xFF831843)
+  val supportingInk = if (isDark) Color(0xFFFBCFE8).copy(alpha = 0.92f) else Color(0xFF9D174D).copy(alpha = 0.90f)
+  val eyebrowInk = if (isDark) Color(0xFFF9A8D4).copy(alpha = 0.76f) else Color(0xFFBE185D).copy(alpha = 0.74f)
+  val borderRose = if (isDark) Color(0xFFF472B6).copy(alpha = 0.88f) else Color(0xFFF472B6)
+  val innerFrameRose = if (isDark) Color(0xFFFBCFE8).copy(alpha = 0.26f) else Color(0xFFF9A8D4).copy(alpha = 0.78f)
+  val closeBg = if (isDark) Color(0xFF4B1C36) else Color.White.copy(alpha = 0.95f)
+  val closeIconTint = if (isDark) Color(0xFFFCE7F3) else Color(0xFF9D174D)
+  val subtleBtnBg = if (isDark) Color(0xFFEC4899).copy(alpha = 0.20f) else Color(0xFFFCE7F3).copy(alpha = 0.90f)
+  val subtleBtnText = if (isDark) Color(0xFFFCE7F3) else Color(0xFF9D174D)
 
   Box(
     modifier = Modifier
       .fillMaxSize()
       .alpha(entranceAlpha.value)
-      .background(Color(0x961D0A15))
+      .background(Color(0xA6190813))
       .clickable(
         interactionSource = remember { MutableInteractionSource() },
         indication = null,
@@ -379,8 +407,8 @@ fun RewardFloralPopup(
       drawCircle(
         brush = Brush.radialGradient(
           colors = listOf(
-            Color(0x66F472B6),
-            Color(0x28EC4899),
+            Color(0x5CF472B6),
+            Color(0x24EC4899),
             Color.Transparent
           ),
           center = center,
@@ -394,8 +422,8 @@ fun RewardFloralPopup(
     // Center card container (intercepts clicks so tapping inside card doesn't accidentally dismiss)
     Box(
       modifier = Modifier
-        .padding(horizontal = 32.dp)
-        .widthIn(max = 342.dp)
+        .padding(horizontal = 30.dp)
+        .widthIn(max = 346.dp)
         .scale(entranceScale.value)
         .clickable(
           interactionSource = remember { MutableInteractionSource() },
@@ -404,185 +432,240 @@ fun RewardFloralPopup(
         ),
       contentAlignment = Alignment.TopCenter
     ) {
-      // Main floral card shifted slightly down so top silk bow crowns gracefully over the upper edge
+      // Main floral card shifted slightly down so top silk bow crowns cleanly over the upper border
       Box(
         modifier = Modifier
           .padding(top = 24.dp)
           .fillMaxWidth()
           .onSizeChanged { cardSizePx = it }
           .shadow(
-            elevation = 22.dp,
+            elevation = 24.dp,
             shape = RoundedCornerShape(28.dp),
             ambientColor = Color(0x99EC4899),
             spotColor = Color(0x99BE185D)
           )
           .clip(RoundedCornerShape(28.dp))
           .background(cardGradient)
-          .border(2.dp, borderRose, RoundedCornerShape(28.dp))
+          .border(1.75.dp, borderRose, RoundedCornerShape(28.dp))
       ) {
-        // Botanical inner frame + 4 lush pink rose corner bouquets + dainty bottom satin bows
+        // Delicate inner hairline stationery border
         Canvas(modifier = Modifier.matchParentSize()) {
-          val inset = 9.dp.toPx()
+          val inset = 11.dp.toPx()
           drawRoundRect(
             color = innerFrameRose,
             topLeft = Offset(inset, inset),
             size = Size(size.width - inset * 2f, size.height - inset * 2f),
-            cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx()),
-            style = Stroke(width = 1.2.dp.toPx())
-          )
-
-          // Top-left pink rose cluster
-          drawPinkRose(
-            center = Offset(24.dp.toPx(), 26.dp.toPx()),
-            radius = 22.dp.toPx(),
-            leafAngleDeg = 35f
-          )
-          drawPinkRose(
-            center = Offset(52.dp.toPx(), 18.dp.toPx()),
-            radius = 13.dp.toPx(),
-            leafAngleDeg = -18f
-          )
-
-          // Top-right pink rose cluster (tucked behind close button area gently)
-          drawPinkRose(
-            center = Offset(size.width - 24.dp.toPx(), 26.dp.toPx()),
-            radius = 19.dp.toPx(),
-            leafAngleDeg = 145f
-          )
-
-          // Bottom-left lush pink rose bouquet + dainty mini bow
-          drawPinkRose(
-            center = Offset(26.dp.toPx(), size.height - 26.dp.toPx()),
-            radius = 23.dp.toPx(),
-            leafAngleDeg = -35f
-          )
-          drawPinkRose(
-            center = Offset(56.dp.toPx(), size.height - 18.dp.toPx()),
-            radius = 13.dp.toPx(),
-            leafAngleDeg = 18f
-          )
-          drawSilkBow(
-            center = Offset(34.dp.toPx(), size.height - 54.dp.toPx()),
-            width = 28.dp.toPx(),
-            height = 16.dp.toPx()
-          )
-
-          // Bottom-right lush pink rose bouquet + dainty mini bow
-          drawPinkRose(
-            center = Offset(size.width - 26.dp.toPx(), size.height - 26.dp.toPx()),
-            radius = 23.dp.toPx(),
-            leafAngleDeg = -145f
-          )
-          drawPinkRose(
-            center = Offset(size.width - 56.dp.toPx(), size.height - 18.dp.toPx()),
-            radius = 13.dp.toPx(),
-            leafAngleDeg = 162f
-          )
-          drawSilkBow(
-            center = Offset(size.width - 34.dp.toPx(), size.height - 54.dp.toPx()),
-            width = 28.dp.toPx(),
-            height = 16.dp.toPx()
+            cornerRadius = CornerRadius(19.dp.toPx(), 19.dp.toPx()),
+            style = Stroke(width = 1.dp.toPx())
           )
         }
 
-        // Top-right dismiss button
+        // Top-left realistic 3/4 side-angle pink garden rose spray (top-right kept completely clear for X!)
+        Image(
+          painter = painterResource(id = R.drawable.reward_rose_spray),
+          contentDescription = null,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .offset(x = (-10).dp, y = (-6).dp)
+            .size(96.dp)
+            .rotate(-12f)
+            .alpha(0.95f)
+        )
+
+        // Bottom-left realistic 3/4 side-angle pink rose spray + dainty satin bow tied on the stem
+        Image(
+          painter = painterResource(id = R.drawable.reward_rose_spray),
+          contentDescription = null,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .offset(x = (-10).dp, y = 8.dp)
+            .size(94.dp)
+            .rotate(6f)
+        )
+        Canvas(
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .offset(x = 20.dp, y = (-20).dp)
+            .size(width = 28.dp, height = 17.dp)
+            .rotate(-12f)
+        ) {
+          drawSilkBow(
+            center = Offset(size.width / 2f, size.height * 0.46f),
+            width = size.width * 0.92f,
+            height = size.height * 0.84f
+          )
+        }
+
+        // Bottom-right horizontally mirrored realistic 3/4 side-angle pink rose spray + dainty satin bow tied on stem
+        Image(
+          painter = painterResource(id = R.drawable.reward_rose_spray),
+          contentDescription = null,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .offset(x = 10.dp, y = 8.dp)
+            .size(94.dp)
+            .graphicsLayer {
+              scaleX = -1f
+              rotationZ = -6f
+            }
+        )
+        Canvas(
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .offset(x = (-20).dp, y = (-20).dp)
+            .size(width = 28.dp, height = 17.dp)
+            .rotate(12f)
+        ) {
+          drawSilkBow(
+            center = Offset(size.width / 2f, size.height * 0.46f),
+            width = size.width * 0.92f,
+            height = size.height * 0.84f
+          )
+        }
+
+        // Clean, unobstructed top-right close (X) button seated neatly inside the inner hairline frame
         Surface(
           modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(top = 12.dp, end = 12.dp)
-            .size(36.dp)
+            .padding(top = 16.dp, end = 16.dp)
+            .size(40.dp)
             .waylineTactileClick(onClick = onDismiss)
             .semantics { contentDescription = "Close reward popup" },
           shape = CircleShape,
-          color = if (isDark) Color(0xFF4A1D35).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.92f),
-          border = BorderStroke(1.dp, borderRose.copy(alpha = 0.65f)),
-          shadowElevation = 4.dp
+          color = closeBg,
+          border = BorderStroke(1.25.dp, borderRose.copy(alpha = 0.72f)),
+          shadowElevation = 6.dp
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(
               imageVector = Icons.Rounded.Close,
               contentDescription = null,
-              tint = subtitleInk,
-              modifier = Modifier.size(18.dp)
+              tint = closeIconTint,
+              modifier = Modifier.size(19.dp)
             )
           }
         }
 
-        // Centered message typography & bottom dismiss CTA
+        // Visual Hierarchy: Eyebrow -> Hero Cursive -> Primary Cursive -> Divider -> Supporting Cursive -> Quiet CTA
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 26.dp, end = 26.dp, top = 46.dp, bottom = 28.dp),
+            .padding(start = 26.dp, end = 26.dp, top = 54.dp, bottom = 32.dp)
+            .semantics(mergeDescendants = false) {
+              contentDescription = RewardZoneEngine.REWARD_MESSAGE
+            },
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
-          // Eyebrow ribbon tag
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = if (isDark) Color(0xFF501B38) else Color(0xFFFCE7F3),
-            border = BorderStroke(1.dp, borderRose.copy(alpha = 0.55f))
-          ) {
-            Text(
-              text = "✦  Special Arrival  ✦",
-              style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-              ),
-              color = subtitleInk,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-            )
-          }
-
-          Spacer(modifier = Modifier.height(18.dp))
-
-          // Exact requested message
+          // Tier 1: Quiet airy eyebrow
           Text(
-            text = RewardZoneEngine.REWARD_MESSAGE,
-            style = MaterialTheme.typography.headlineSmall.copy(
-              fontFamily = FontFamily.Serif,
+            text = "✦  SPECIAL ARRIVAL  ✦",
+            style = MaterialTheme.typography.labelSmall.copy(
               fontWeight = FontWeight.SemiBold,
-              fontSize = 21.sp,
-              lineHeight = 30.sp
+              fontSize = 10.5.sp,
+              letterSpacing = 2.2.sp
             ),
-            color = titleInk,
+            color = eyebrowInk,
             textAlign = TextAlign.Center
           )
 
-          if (!zoneLabel.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(14.dp))
+          Spacer(modifier = Modifier.height(12.dp))
+
+          // Tier 2: Hero cursive greeting
+          Text(
+            text = "welcome",
+            style = MaterialTheme.typography.displaySmall.copy(
+              fontFamily = DancingScriptFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 42.sp,
+              lineHeight = 46.sp
+            ),
+            color = heroInk,
+            textAlign = TextAlign.Center
+          )
+
+          Spacer(modifier = Modifier.height(6.dp))
+
+          // Tier 3: Primary cursive statement
+          Text(
+            text = "you are in the right place",
+            style = MaterialTheme.typography.headlineSmall.copy(
+              fontFamily = DancingScriptFamily,
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 26.sp,
+              lineHeight = 32.sp
+            ),
+            color = primaryInk,
+            textAlign = TextAlign.Center
+          )
+
+          // Delicate rose-gold ornamental hairline divider
+          Row(
+            modifier = Modifier.padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Box(
+              modifier = Modifier
+                .width(40.dp)
+                .height(1.dp)
+                .background(
+                  Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color(0xFFF472B6).copy(alpha = 0.75f))
+                  )
+                )
+            )
             Text(
-              text = zoneLabel,
-              style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp
-              ),
-              color = subtitleInk.copy(alpha = 0.85f)
+              text = "✦",
+              fontSize = 10.sp,
+              color = Color(0xFFF472B6).copy(alpha = 0.8f)
+            )
+            Box(
+              modifier = Modifier
+                .width(40.dp)
+                .height(1.dp)
+                .background(
+                  Brush.horizontalGradient(
+                    listOf(Color(0xFFF472B6).copy(alpha = 0.75f), Color.Transparent)
+                  )
+                )
             )
           }
 
-          Spacer(modifier = Modifier.height(22.dp))
+          // Tier 4: Warm supporting cursive promise (padded cleanly away from corner rose sprays)
+          Text(
+            text = "just a bit of time and you shall get ur reward",
+            style = MaterialTheme.typography.titleLarge.copy(
+              fontFamily = DancingScriptFamily,
+              fontWeight = FontWeight.Medium,
+              fontSize = 22.sp,
+              lineHeight = 30.sp
+            ),
+            color = supportingInk,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 232.dp)
+          )
 
-          // Dismiss CTA — closes popup and reminds user it stays pinned at top
+          Spacer(modifier = Modifier.height(26.dp))
+
+          // Tier 5: Refined, understated secondary dismiss pill so the cursive message remains the star
           Surface(
-            modifier = Modifier
-              .waylineTactileClick(onClick = onDismiss)
-              .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(999.dp),
-                ambientColor = Color(0x66EC4899),
-                spotColor = Color(0x66BE185D)
-              ),
+            modifier = Modifier.waylineTactileClick(onClick = onDismiss),
             shape = RoundedCornerShape(999.dp),
-            color = Color(0xFFDB2777),
-            border = BorderStroke(1.dp, Color(0xFFFBCFE8).copy(alpha = 0.7f))
+            color = subtleBtnBg,
+            border = BorderStroke(1.dp, borderRose.copy(alpha = 0.65f))
           ) {
             Text(
-              text = "Close · Keep at top",
-              style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+              text = "Keep pinned at top",
+              style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+                letterSpacing = 0.3.sp
               ),
-              color = Color.White,
-              modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+              color = subtleBtnText,
+              modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
           }
         }
@@ -591,7 +674,7 @@ fun RewardFloralPopup(
       // Large satin silk ribbon bow crowning the top center of the popup card
       Canvas(
         modifier = Modifier
-          .size(width = 112.dp, height = 62.dp)
+          .size(width = 114.dp, height = 62.dp)
           .offset(y = (-2).dp)
       ) {
         drawSilkBow(
@@ -605,11 +688,10 @@ fun RewardFloralPopup(
     // Full-screen foreground canvas animating 6 swallowtail butterflies flying smoothly AROUND the popup
     Canvas(modifier = Modifier.fillMaxSize()) {
       val halfW = if (cardSizePx.width > 0) cardSizePx.width / 2f else 150.dp.toPx()
-      val halfH = if (cardSizePx.height > 0) cardSizePx.height / 2f else 180.dp.toPx()
+      val halfH = if (cardSizePx.height > 0) cardSizePx.height / 2f else 195.dp.toPx()
       val centerPt = Offset(size.width / 2f, size.height / 2f + 12.dp.toPx())
       val t = if (reducedMotion) 0f else timeSec
 
-      // Subtle rose-gold twinkling sparkles drifting around the floral perimeter
       for (i in 0 until 14) {
         val angle = (i * 2.0 * PI / 14.0).toFloat() + t * 0.18f
         val rX = halfW + 18.dp.toPx() + sin(t * 1.4f + i) * 14.dp.toPx()
@@ -625,7 +707,6 @@ fun RewardFloralPopup(
         )
       }
 
-      // 6 animated butterflies orbiting around the popup card
       for (spec in ORBIT_BUTTERFLIES) {
         val dir = if (spec.clockwise) 1f else -1f
         val theta = spec.phaseOffset + dir * t * spec.orbitSpeed
@@ -636,11 +717,8 @@ fun RewardFloralPopup(
           val wobble = sin(timeVal * spec.wobbleFreq + spec.phaseOffset) * spec.wobbleAmp.dp.toPx()
           val rx = halfW * spec.radiusXScale + 14.dp.toPx() + wobble
           val ry = halfH * spec.radiusYScale + 22.dp.toPx() + wobble * 0.85f
-          // Soft super-ellipse shaping so butterflies hug the rounded rectangle silhouette of the popup
-          val c = cos(ang)
-          val s = sin(ang)
-          val x = centerPt.x + c * rx + sin(ang * 2f) * 10.dp.toPx()
-          val y = centerPt.y + s * ry + cos(ang * 2f) * 8.dp.toPx()
+          val x = centerPt.x + cos(ang) * rx + sin(ang * 2f) * 10.dp.toPx()
+          val y = centerPt.y + sin(ang) * ry + cos(ang * 2f) * 8.dp.toPx()
           return Offset(x, y)
         }
 
@@ -657,7 +735,6 @@ fun RewardFloralPopup(
           0.22f + 0.78f * abs(sin(t * spec.flapFreq + spec.phaseOffset * 2f))
         }
 
-        // Delicate fairy-dust trail dot just behind each flying butterfly
         if (!reducedMotion) {
           val trailPos = samplePos(theta - dir * 0.14f, (t - 0.22f).coerceAtLeast(0f))
           drawCircle(
@@ -681,125 +758,6 @@ fun RewardFloralPopup(
   }
 }
 
-private fun DrawScope.drawPinkRose(
-  center: Offset,
-  radius: Float,
-  leafAngleDeg: Float
-) {
-  // Fan of 3 soft sage eucalyptus leaves behind the rose
-  val leafAngles = listOf(leafAngleDeg - 28f, leafAngleDeg, leafAngleDeg + 30f)
-  for ((idx, angle) in leafAngles.withIndex()) {
-    rotate(degrees = angle, pivot = center) {
-      val leafLen = radius * (if (idx == 1) 1.55f else 1.32f)
-      val leafW = radius * 0.44f
-      val leafPath = Path().apply {
-        moveTo(center.x, center.y)
-        cubicTo(
-          center.x + leafLen * 0.35f, center.y - leafW,
-          center.x + leafLen * 0.85f, center.y - leafW * 0.55f,
-          center.x + leafLen, center.y
-        )
-        cubicTo(
-          center.x + leafLen * 0.85f, center.y + leafW * 0.55f,
-          center.x + leafLen * 0.35f, center.y + leafW,
-          center.x, center.y
-        )
-        close()
-      }
-      drawPath(
-        path = leafPath,
-        brush = Brush.linearGradient(
-          colors = listOf(Color(0xFF059669), Color(0xFF34D399), Color(0xFF6EE7B7)),
-          start = center,
-          end = Offset(center.x + leafLen, center.y)
-        )
-      )
-      drawLine(
-        color = Color(0xFFA7F3D0).copy(alpha = 0.65f),
-        start = center,
-        end = Offset(center.x + leafLen * 0.82f, center.y),
-        strokeWidth = (radius * 0.05f).coerceAtLeast(1f),
-        cap = StrokeCap.Round
-      )
-    }
-  }
-
-  // Soft blush backing bloom
-  drawCircle(
-    color = Color(0xFFFCE7F3),
-    radius = radius * 0.96f,
-    center = center
-  )
-
-  // Outer 5 soft blush-pink petals
-  for (i in 0 until 5) {
-    rotate(degrees = i * 72f + 12f, pivot = center) {
-      val petalCenter = Offset(center.x, center.y - radius * 0.44f)
-      drawCircle(
-        brush = Brush.radialGradient(
-          colors = listOf(Color(0xFFFCE7F3), Color(0xFFF9A8D4), Color(0xFFF472B6)),
-          center = petalCenter,
-          radius = radius * 0.62f
-        ),
-        radius = radius * 0.54f,
-        center = petalCenter
-      )
-      drawCircle(
-        color = Color.White.copy(alpha = 0.48f),
-        radius = radius * 0.54f,
-        center = petalCenter,
-        style = Stroke(width = (radius * 0.045f).coerceAtLeast(0.8f))
-      )
-    }
-  }
-
-  // Middle 5 richer rose petals
-  for (i in 0 until 5) {
-    rotate(degrees = i * 72f + 46f, pivot = center) {
-      val petalCenter = Offset(center.x, center.y - radius * 0.27f)
-      drawCircle(
-        brush = Brush.radialGradient(
-          colors = listOf(Color(0xFFF9A8D4), Color(0xFFEC4899), Color(0xFFDB2777)),
-          center = petalCenter,
-          radius = radius * 0.42f
-        ),
-        radius = radius * 0.38f,
-        center = petalCenter
-      )
-    }
-  }
-
-  // Velvet rosebud swirl heart
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFF9D174D), Color(0xFFBE185D), Color(0xFFEC4899)),
-      center = center,
-      radius = radius * 0.34f
-    ),
-    radius = radius * 0.31f,
-    center = center
-  )
-  // Delicate spiral highlight inside the rose heart
-  val swirl = Path().apply {
-    moveTo(center.x - radius * 0.14f, center.y)
-    cubicTo(
-      center.x - radius * 0.12f, center.y - radius * 0.18f,
-      center.x + radius * 0.18f, center.y - radius * 0.16f,
-      center.x + radius * 0.14f, center.y + radius * 0.06f
-    )
-    cubicTo(
-      center.x + radius * 0.10f, center.y + radius * 0.20f,
-      center.x - radius * 0.14f, center.y + radius * 0.18f,
-      center.x - radius * 0.06f, center.y + radius * 0.02f
-    )
-  }
-  drawPath(
-    path = swirl,
-    color = Color(0xFFFCE7F3).copy(alpha = 0.72f),
-    style = Stroke(width = (radius * 0.07f).coerceAtLeast(1.1f), cap = StrokeCap.Round)
-  )
-}
-
 private fun DrawScope.drawSilkBow(
   center: Offset,
   width: Float,
@@ -808,7 +766,6 @@ private fun DrawScope.drawSilkBow(
   val halfW = width * 0.5f
   val halfH = height * 0.5f
 
-  // Left & right trailing ribbon tails with swallowtail V-notches
   for (sign in listOf(-1f, 1f)) {
     val tail = Path().apply {
       moveTo(center.x + sign * width * 0.04f, center.y + height * 0.08f)
@@ -841,7 +798,6 @@ private fun DrawScope.drawSilkBow(
     )
   }
 
-  // Billowing left & right satin bow loops
   for (sign in listOf(-1f, 1f)) {
     val loop = Path().apply {
       moveTo(center.x, center.y)
@@ -865,7 +821,6 @@ private fun DrawScope.drawSilkBow(
         radius = halfW * 0.85f
       )
     )
-    // Inner satin crease fold shadow
     val crease = Path().apply {
       moveTo(center.x + sign * halfW * 0.12f, center.y + halfH * 0.02f)
       cubicTo(
@@ -886,7 +841,6 @@ private fun DrawScope.drawSilkBow(
     )
   }
 
-  // Center knotted silk ribbon core
   val knotW = width * 0.22f
   val knotH = height * 0.36f
   drawRoundRect(
@@ -921,12 +875,10 @@ private fun DrawScope.drawSwallowtailButterfly(
     translate(left = center.x, top = center.y)
     rotate(degrees = headingDeg, pivot = Offset.Zero)
   }) {
-    // Symmetric left & right wings compressed smoothly by flapScale for realistic 3D wingbeat
     for (sign in listOf(-1f, 1f)) {
       withTransform({
         scale(scaleX = sign * flapScale, scaleY = 1f, pivot = Offset.Zero)
       }) {
-        // Upper forewing
         val forewing = Path().apply {
           moveTo(0f, -wingRadius * 0.12f)
           cubicTo(
@@ -955,7 +907,6 @@ private fun DrawScope.drawSwallowtailButterfly(
           style = Stroke(width = (wingRadius * 0.07f).coerceAtLeast(0.8f))
         )
 
-        // Lower hindwing
         val hindwing = Path().apply {
           moveTo(0f, wingRadius * 0.04f)
           cubicTo(
@@ -979,7 +930,6 @@ private fun DrawScope.drawSwallowtailButterfly(
           )
         )
 
-        // Pearlescent shimmer spots on wingtips
         drawCircle(
           color = Color.White.copy(alpha = 0.85f),
           radius = wingRadius * 0.12f,
@@ -993,7 +943,6 @@ private fun DrawScope.drawSwallowtailButterfly(
       }
     }
 
-    // Slender dark-rose body
     drawLine(
       color = Color(0xFF500724),
       start = Offset(0f, -wingRadius * 0.42f),
@@ -1001,7 +950,6 @@ private fun DrawScope.drawSwallowtailButterfly(
       strokeWidth = (wingRadius * 0.14f).coerceAtLeast(1.4f),
       cap = StrokeCap.Round
     )
-    // Delicate curled antennae
     for (sign in listOf(-1f, 1f)) {
       val antenna = Path().apply {
         moveTo(0f, -wingRadius * 0.40f)

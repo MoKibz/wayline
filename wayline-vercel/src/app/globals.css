@@ -177,6 +177,10 @@ body {
   font-family: var(--font-display, "Space Grotesk", system-ui, sans-serif);
 }
 
+.font-script {
+  font-family: var(--font-script, "Dancing Script", "Brush Script MT", "Segoe Script", cursive);
+}
+
 button,
 summary {
   cursor: pointer;

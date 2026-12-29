@@ -316,7 +316,6 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it / 2 }
         ) {
           RewardTopReopenPill(
-            zoneLabel = state.rewardZoneLabel,
             isDark = palette.isDark,
             reducedMotion = state.reducedMotion,
             onClick = viewModel::openRewardPopup
@@ -446,7 +445,6 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
           ) {
             if (state.rewardUnlocked && !state.rewardPopupVisible) {
               RewardTopReopenPill(
-                zoneLabel = state.rewardZoneLabel,
                 isDark = palette.isDark,
                 reducedMotion = state.reducedMotion,
                 onClick = viewModel::openRewardPopup
@@ -618,7 +616,6 @@ fun WaylineScreen(viewModel: WaylineViewModel) {
       exit = if (state.reducedMotion) ExitTransition.None else fadeOut(tween(180))
     ) {
       RewardFloralPopup(
-        zoneLabel = state.rewardZoneLabel,
         isDark = palette.isDark,
         reducedMotion = state.reducedMotion,
         onDismiss = viewModel::dismissRewardPopup

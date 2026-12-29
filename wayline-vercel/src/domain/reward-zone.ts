@@ -22,14 +22,14 @@ export const REWARD_MESSAGE =
 
 export const MAX_ACCEPTED_ACCURACY_METRES = 150;
 
-// Real property footprint of The British Library, 96 Euston Road, London NW1 2DB (data.gov.uk)
+// Exact user-specified British Library coordinate: 51°31'47.60"N 0°07'39.72"W (100m radius)
 export const BRITISH_LIBRARY_ZONE: RewardZone = {
   id: 'british_library',
   label: 'The British Library',
-  minLat: 51.528769,
-  maxLat: 51.530749,
-  minLon: -0.128918,
-  maxLon: -0.126504,
+  minLat: 51.529889,
+  maxLat: 51.529889,
+  minLon: -0.127700,
+  maxLon: -0.127700,
   radiusMetres: 100,
 };
 

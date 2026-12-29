@@ -113,115 +113,6 @@ const ORBIT_BUTTERFLIES: readonly ButterflySpec[] = [
   },
 ];
 
-function PinkRoseSvg({
-  size = 56,
-  leafRotation = 35,
-  className = '',
-}: {
-  size?: number;
-  leafRotation?: number;
-  className?: string;
-}) {
-  const uid = useId().replace(/:/g, '');
-  const outerGrad = `rose-o-${uid}`;
-  const innerGrad = `rose-i-${uid}`;
-  const heartGrad = `rose-h-${uid}`;
-  const leafGrad = `leaf-${uid}`;
-
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="-50 -50 100 100"
-      aria-hidden="true"
-      className={className}
-    >
-      <defs>
-        <radialGradient id={outerGrad} cx="45%" cy="38%" r="65%">
-          <stop offset="0%" stopColor="#FCE7F3" />
-          <stop offset="55%" stopColor="#F9A8D4" />
-          <stop offset="100%" stopColor="#F472B6" />
-        </radialGradient>
-        <radialGradient id={innerGrad} cx="45%" cy="38%" r="65%">
-          <stop offset="0%" stopColor="#F9A8D4" />
-          <stop offset="55%" stopColor="#EC4899" />
-          <stop offset="100%" stopColor="#DB2777" />
-        </radialGradient>
-        <radialGradient id={heartGrad} cx="40%" cy="40%" r="65%">
-          <stop offset="0%" stopColor="#9D174D" />
-          <stop offset="60%" stopColor="#BE185D" />
-          <stop offset="100%" stopColor="#EC4899" />
-        </radialGradient>
-        <linearGradient id={leafGrad} x1="0%" y1="50%" x2="100%" y2="50%">
-          <stop offset="0%" stopColor="#059669" />
-          <stop offset="55%" stopColor="#34D399" />
-          <stop offset="100%" stopColor="#6EE7B7" />
-        </linearGradient>
-      </defs>
-
-      {/* Sage eucalyptus leaves */}
-      <g transform={`rotate(${leafRotation})`}>
-        {[-28, 0, 30].map((ang, i) => (
-          <g key={ang} transform={`rotate(${ang})`}>
-            <path
-              d={
-                i === 1
-                  ? 'M 0 0 C 16 -14 38 -8 46 0 C 38 8 16 14 0 0 Z'
-                  : 'M 0 0 C 13 -12 31 -7 38 0 C 31 7 13 12 0 0 Z'
-              }
-              fill={`url(#${leafGrad})`}
-            />
-            <line
-              x1="4"
-              y1="0"
-              x2={i === 1 ? '36' : '29'}
-              y2="0"
-              stroke="#A7F3D0"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-              opacity="0.7"
-            />
-          </g>
-        ))}
-      </g>
-
-      {/* Soft blush halo */}
-      <circle cx="0" cy="0" r="24" fill="#FCE7F3" />
-
-      {/* 5 outer blush petals */}
-      {[12, 84, 156, 228, 300].map((deg) => (
-        <g key={`o-${deg}`} transform={`rotate(${deg})`}>
-          <circle
-            cx="0"
-            cy="-11"
-            r="13.5"
-            fill={`url(#${outerGrad})`}
-            stroke="rgba(255,255,255,0.55)"
-            strokeWidth="1.1"
-          />
-        </g>
-      ))}
-
-      {/* 5 mid rose petals */}
-      {[46, 118, 190, 262, 334].map((deg) => (
-        <g key={`m-${deg}`} transform={`rotate(${deg})`}>
-          <circle cx="0" cy="-6.8" r="9.5" fill={`url(#${innerGrad})`} />
-        </g>
-      ))}
-
-      {/* Velvet heart & cream spiral highlight */}
-      <circle cx="0" cy="0" r="7.8" fill={`url(#${heartGrad})`} />
-      <path
-        d="M -3.5 0 C -3 -4.5 4.5 -4 3.5 1.5 C 2.5 5 -3.5 4.5 -1.5 0.5"
-        fill="none"
-        stroke="rgba(252,231,243,0.78)"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 function SilkBowSvg({
   width = 112,
   height = 64,
@@ -262,7 +153,6 @@ function SilkBowSvg({
         </linearGradient>
       </defs>
 
-      {/* Left & right swallowtail trailing ribbons */}
       {[-1, 1].map((s) => (
         <g key={`tail-${s}`} transform={`scale(${s}, 1)`}>
           <path
@@ -275,7 +165,6 @@ function SilkBowSvg({
         </g>
       ))}
 
-      {/* Billowing satin left & right loops */}
       {[-1, 1].map((s) => (
         <g key={`loop-${s}`} transform={`scale(${s}, 1)`}>
           <path
@@ -294,7 +183,6 @@ function SilkBowSvg({
         </g>
       ))}
 
-      {/* Silk center knot */}
       <rect
         x="-11"
         y="-10"
@@ -337,7 +225,6 @@ function SwallowtailButterflySvg({
 
       {[-1, 1].map((s) => (
         <g key={s} transform={`scale(${s * flapScale}, 1)`}>
-          {/* Forewing */}
           <path
             d="M 0 -3 C 9 -30 32 -24 27 -3 C 24 5 9 5 0 2 Z"
             fill={`url(#${wingGrad})`}
@@ -345,7 +232,6 @@ function SwallowtailButterflySvg({
             strokeOpacity="0.55"
             strokeWidth="1.1"
           />
-          {/* Hindwing */}
           <path
             d="M 0 1 C 18 2 24 18 14 24 C 7 27 2 16 0 8 Z"
             fill={`url(#${wingGrad})`}
@@ -353,13 +239,11 @@ function SwallowtailButterflySvg({
             strokeOpacity="0.45"
             strokeWidth="1"
           />
-          {/* Pearlescent shimmer spots */}
           <circle cx="17" cy="-11" r="2.8" fill="rgba(255,255,255,0.85)" />
           <circle cx="11.5" cy="13" r="2.1" fill="rgba(255,255,255,0.75)" />
         </g>
       ))}
 
-      {/* Thorax & curled antennae */}
       <line
         x1="0"
         y1="-11"
@@ -382,14 +266,12 @@ function SwallowtailButterflySvg({
 
 /**
  * Persistent decorated top-of-screen reopen banner that stays pinned at the top
- * once the user reaches The British Library or E7 9DY, so they can reopen the popup anytime.
+ * once the reward is unlocked (never reveals the location name).
  */
 export function RewardTopReopenPill({
-  zoneLabel,
   reducedMotion,
   onClick,
 }: {
-  zoneLabel?: string | null;
   reducedMotion: boolean;
   onClick: () => void;
 }) {
@@ -419,21 +301,27 @@ export function RewardTopReopenPill({
       data-testid="reward-top-reopen-pill"
       className="wl-tactile pointer-events-auto flex min-h-11 w-full items-center gap-2.5 rounded-full border border-[#f472b6] bg-gradient-to-r from-[#fff1f6] via-[#ffe4ef] to-[#fff1f6] px-3 py-1.5 text-left shadow-lg shadow-pink-500/20 dark:from-[#3e192d] dark:via-[#2d1222] dark:to-[#3a172b]"
     >
-      <span className="relative flex h-7 w-7 shrink-0 items-center justify-center">
-        <PinkRoseSvg size={24} leafRotation={-30} />
+      <span className="relative flex h-8 w-8 shrink-0 items-center justify-center">
+        {/* Realistic 3/4 side-angle pink rose spray emblem */}
+        <img
+          src="/reward/pink-rose-spray.png"
+          alt=""
+          aria-hidden="true"
+          className="h-8 w-8 object-contain drop-shadow-sm"
+        />
         <SilkBowSvg
-          width={22}
-          height={13}
+          width={18}
+          height={11}
           className="absolute -top-1 left-1/2 -translate-x-1/2"
         />
       </span>
 
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-bold text-[#831843] dark:text-[#fce7f3]">
+        <span className="font-script block truncate text-[17px] leading-tight font-bold text-[#831843] dark:text-[#fce7f3]">
           You&apos;re in the right place
         </span>
-        <span className="block truncate text-[11px] font-medium text-[#9d174d]/80 dark:text-[#f9a8d4]/85">
-          {zoneLabel ? `${zoneLabel} · Tap to open reward` : 'Tap to view your reward'}
+        <span className="block truncate text-[11px] font-medium text-[#9d174d]/80 dark:text-[#f9a8d4]/80">
+          Tap to view your reward
         </span>
       </span>
 
@@ -452,22 +340,21 @@ export function RewardTopReopenPill({
 }
 
 /**
- * Decorated animated arrival popup framed with pink roses, satin silk bows,
- * and 6 swallowtail butterflies flying continuously around the popup card.
+ * Decorated animated arrival popup with realistic 3/4 side-angle pink garden roses,
+ * satin silk bows, refined cursive typography with clear visual hierarchy, an unobstructed
+ * close (X) button, and 6 swallowtail butterflies orbiting continuously around the popup.
  */
 export function RewardFloralPopup({
   open,
-  zoneLabel,
   reducedMotion,
   onDismiss,
 }: {
   open: boolean;
-  zoneLabel?: string | null;
   reducedMotion: boolean;
   onDismiss: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [cardDims, setCardDims] = useState({ halfW: 165, halfH: 180 });
+  const [cardDims, setCardDims] = useState({ halfW: 165, halfH: 200 });
   const [timeSec, setTimeSec] = useState(0);
 
   useEffect(() => {
@@ -528,7 +415,7 @@ export function RewardFloralPopup({
       aria-label="Special arrival reward"
       data-testid="reward-floral-popup"
       onClick={onDismiss}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1d0a15]/60 p-6 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#190813]/65 p-6 backdrop-blur-[3px]"
     >
       {/* Soft romantic pink radial halo */}
       <div
@@ -536,98 +423,120 @@ export function RewardFloralPopup({
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at center, rgba(244,114,182,0.40) 0%, rgba(236,72,153,0.16) 36%, transparent 68%)',
+            'radial-gradient(circle at center, rgba(244,114,182,0.36) 0%, rgba(236,72,153,0.14) 38%, transparent 70%)',
         }}
       />
 
       {/* Centered card + orbiting flying butterflies stage */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative flex w-full max-w-[346px] flex-col items-center pt-7"
+        className="relative flex w-full max-w-[348px] flex-col items-center pt-7"
       >
         {/* Top crowning pink satin ribbon bow */}
         <div className="pointer-events-none absolute top-0 left-1/2 z-30 -translate-x-1/2 drop-shadow-md">
           <SilkBowSvg width={114} height={64} />
         </div>
 
-        {/* Main blush-pearl invitation card */}
+        {/* Main blush-pearl / velvet-plum invitation card */}
         <div
           ref={cardRef}
-          className="relative w-full overflow-hidden rounded-[28px] border-2 border-[#f472b6] bg-gradient-to-b from-[#fffafc] via-[#ffeef4] to-[#ffe2ee] px-6 pt-12 pb-7 text-center shadow-[0_22px_54px_rgba(190,24,93,0.42)] dark:from-[#331526] dark:via-[#26101d] dark:to-[#1f0c17]"
+          className="relative w-full overflow-hidden rounded-[28px] border-[1.75px] border-[#f472b6]/90 bg-gradient-to-b from-[#fffafc] via-[#fff0f5] to-[#ffe4ef] px-7 pt-14 pb-9 text-center shadow-[0_24px_56px_rgba(190,24,93,0.44)] dark:from-[#331426] dark:via-[#260f1d] dark:to-[#1d0b16]"
         >
-          {/* Inner delicate rose-gold hairline frame */}
+          {/* Inner delicate hairline frame */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#f9a8d4]/85 dark:border-[#fbcfe8]/30"
+            className="pointer-events-none absolute inset-3 rounded-[20px] border border-[#f9a8d4]/75 dark:border-[#fbcfe8]/25"
           />
 
-          {/* Top-left rose bouquet */}
-          <div className="pointer-events-none absolute -top-2 -left-2 z-10">
-            <PinkRoseSvg size={58} leafRotation={35} />
-          </div>
-          <div className="pointer-events-none absolute top-0.5 left-9 z-10">
-            <PinkRoseSvg size={32} leafRotation={-18} />
+          {/* Top-left realistic 3/4 side-angle pink garden rose spray (top-right kept completely clear for X!) */}
+          <img
+            src="/reward/pink-rose-spray.png"
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-2 -left-3 z-10 w-[98px] -rotate-12 object-contain opacity-95 drop-shadow-[0_4px_10px_rgba(80,7,36,0.28)] select-none"
+          />
+
+          {/* Bottom-left realistic 3/4 side-angle pink rose spray + dainty satin bow */}
+          <img
+            src="/reward/pink-rose-spray.png"
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-2.5 -left-3 z-10 w-[96px] rotate-6 object-contain drop-shadow-[0_4px_10px_rgba(80,7,36,0.28)] select-none"
+          />
+          <div className="pointer-events-none absolute bottom-[22px] left-[22px] z-20 -rotate-12 drop-shadow-sm">
+            <SilkBowSvg width={28} height={17} />
           </div>
 
-          {/* Top-right rose accent */}
-          <div className="pointer-events-none absolute -top-2 -right-2 z-10">
-            <PinkRoseSvg size={48} leafRotation={145} />
+          {/* Bottom-right mirrored realistic 3/4 side-angle pink rose spray + dainty satin bow */}
+          <img
+            src="/reward/pink-rose-spray.png"
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-3 -bottom-2.5 z-10 w-[96px] -scale-x-100 -rotate-6 object-contain drop-shadow-[0_4px_10px_rgba(80,7,36,0.28)] select-none"
+          />
+          <div className="pointer-events-none absolute right-[22px] bottom-[22px] z-20 rotate-12 drop-shadow-sm">
+            <SilkBowSvg width={28} height={17} />
           </div>
 
-          {/* Bottom-left rose bouquet + mini satin bow */}
-          <div className="pointer-events-none absolute -bottom-2 -left-2 z-10">
-            <PinkRoseSvg size={60} leafRotation={-35} />
-          </div>
-          <div className="pointer-events-none absolute bottom-0 left-9 z-10">
-            <PinkRoseSvg size={34} leafRotation={18} />
-          </div>
-          <div className="pointer-events-none absolute bottom-11 left-3 z-10 -rotate-12">
-            <SilkBowSvg width={34} height={20} />
-          </div>
-
-          {/* Bottom-right rose bouquet + mini satin bow */}
-          <div className="pointer-events-none absolute -right-2 -bottom-2 z-10">
-            <PinkRoseSvg size={60} leafRotation={-145} />
-          </div>
-          <div className="pointer-events-none absolute right-9 bottom-0 z-10">
-            <PinkRoseSvg size={34} leafRotation={162} />
-          </div>
-          <div className="pointer-events-none absolute right-3 bottom-11 z-10 rotate-12">
-            <SilkBowSvg width={34} height={20} />
-          </div>
-
-          {/* Top-right close icon button */}
+          {/* Clean, unobstructed top-right close button (X) seated comfortably inside the frame */}
           <button
             type="button"
             onClick={onDismiss}
             aria-label="Close reward popup"
-            className="wl-tactile absolute top-3 right-3 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#f472b6]/60 bg-white/90 text-[#9d174d] shadow-sm hover:bg-[#fff1f6] dark:bg-[#4a1d35]/90 dark:text-[#f9a8d4]"
+            data-testid="reward-close-x"
+            className="wl-tactile absolute top-4 right-4 z-30 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#f472b6]/70 bg-white/95 text-[#9d174d] shadow-md transition-colors hover:bg-[#ffe4ef] dark:bg-[#4b1c36] dark:text-[#fce7f3] dark:hover:bg-[#5e2343]"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-[18px] w-[18px] stroke-[2.4]" aria-hidden="true" />
           </button>
 
-          {/* Content */}
+          {/* Visual Hierarchy: Eyebrow -> Hero Cursive -> Primary Cursive -> Ornament -> Supporting Cursive -> Quiet Action */}
           <div className="relative z-20 flex flex-col items-center">
-            <span className="inline-flex items-center rounded-full border border-[#f472b6]/55 bg-[#fce7f3] px-3.5 py-1 text-[11px] font-bold tracking-wider text-[#9d174d] dark:bg-[#501b38] dark:text-[#f9a8d4]">
-              ✦ Special Arrival ✦
+            {/* Tier 1: Quiet airy eyebrow (zero heavy box competition) */}
+            <span className="text-[10.5px] font-semibold tracking-[0.22em] text-[#be185d]/75 uppercase dark:text-[#f9a8d4]/75">
+              ✦ &nbsp;Special Arrival&nbsp; ✦
             </span>
 
-            <p className="mt-4 font-serif text-[21px] leading-[1.44] font-semibold text-[#500724] dark:text-[#fff1f6]">
-              {REWARD_MESSAGE}
-            </p>
-
-            {zoneLabel && (
-              <span className="mt-3 text-xs font-semibold tracking-wide text-[#9d174d]/85 dark:text-[#f9a8d4]/85">
-                {zoneLabel}
+            {/* Tier 2 + 3 + 4: Exact verbatim message structured with graceful cursive hierarchy */}
+            <div className="mt-3 flex flex-col items-center">
+              <span className="sr-only">{REWARD_MESSAGE}</span>
+              <span
+                aria-hidden="true"
+                className="font-script text-[44px] leading-[1.06] font-bold text-[#6b0f36] drop-shadow-[0_2px_10px_rgba(244,114,182,0.32)] dark:text-[#fff7fa]"
+              >
+                welcome
               </span>
-            )}
+              <span
+                aria-hidden="true"
+                className="font-script mt-1.5 text-[27px] leading-[1.22] font-semibold text-[#831843] dark:text-[#fce7f3]"
+              >
+                you are in the right place
+              </span>
 
+              {/* Delicate rose-gold ornament divider */}
+              <div
+                aria-hidden="true"
+                className="my-3.5 flex items-center gap-2.5 text-[#f472b6]/75"
+              >
+                <span className="h-px w-10 bg-gradient-to-r from-transparent to-[#f472b6]/75" />
+                <span className="text-[10px]">✦</span>
+                <span className="h-px w-10 bg-gradient-to-l from-transparent to-[#f472b6]/75" />
+              </div>
+
+              <span
+                aria-hidden="true"
+                className="font-script max-w-[235px] text-[22px] leading-[1.38] font-medium text-[#9d174d]/90 dark:text-[#fbcfe8]/92"
+              >
+                just a bit of time and you shall get ur reward
+              </span>
+            </div>
+
+            {/* Tier 5: Refined, understated secondary dismiss pill so the cursive message stays the hero */}
             <button
               type="button"
               onClick={onDismiss}
-              className="wl-tactile mt-5 inline-flex min-h-11 items-center justify-center rounded-full border border-[#fbcfe8]/70 bg-[#db2777] px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-pink-600/35 hover:bg-[#be185d]"
+              className="wl-tactile mt-7 inline-flex min-h-10 items-center justify-center rounded-full border border-[#f472b6]/65 bg-[#fce7f3]/85 px-5 py-2 text-xs font-semibold tracking-wide text-[#9d174d] shadow-sm transition-colors hover:bg-[#fbcfe8] dark:bg-[#ec4899]/20 dark:text-[#fce7f3] dark:hover:bg-[#ec4899]/30"
             >
-              Close · Keep at top
+              Keep pinned at top
             </button>
           </div>
         </div>
@@ -637,7 +546,6 @@ export function RewardFloralPopup({
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 left-1/2 z-40 h-0 w-0"
         >
-          {/* Twinkling sparkles around the floral frame */}
           {Array.from({ length: 12 }).map((_, i) => {
             const ang = (i * 2 * Math.PI) / 12 + t * 0.18;
             const rX = cardDims.halfW + 18 + Math.sin(t * 1.4 + i) * 12;
@@ -660,7 +568,6 @@ export function RewardFloralPopup({
             );
           })}
 
-          {/* 6 flying swallowtail butterflies */}
           {ORBIT_BUTTERFLIES.map((spec) => {
             const dir = spec.clockwise ? 1 : -1;
             const theta = spec.phaseOffset + dir * t * spec.orbitSpeed;

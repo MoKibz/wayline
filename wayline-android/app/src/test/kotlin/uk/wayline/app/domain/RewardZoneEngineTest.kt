@@ -18,30 +18,30 @@ class RewardZoneEngineTest {
   }
 
   @Test
-  fun triggersInsideBritishLibraryFootprintAndWithin100MetresPerimeter() {
-    // Inside British Library center & south entrance
+  fun triggersWithin100MetresOfExactBritishLibraryCoordinate() {
+    // Exact British Library pin: 51°31'47.60"N 0°07'39.72"W -> (51.529889, -0.127700)
     assertEquals(
       0.0,
-      RewardZoneEngine.distanceToZoneMetres(GeoPoint(51.529802, -0.127537), RewardZoneEngine.BRITISH_LIBRARY),
+      RewardZoneEngine.distanceToZoneMetres(GeoPoint(51.529889, -0.127700), RewardZoneEngine.BRITISH_LIBRARY),
       0.01
     )
     assertEquals(
       "british_library",
-      RewardZoneEngine.findMatchingZone(GeoPoint(51.5289, -0.1275))?.id
+      RewardZoneEngine.findMatchingZone(GeoPoint(51.529889, -0.127700))?.id
     )
 
-    // ~65m outside south perimeter -> triggers
-    val within65m = GeoPoint(51.52819, -0.1275)
-    val distIn = RewardZoneEngine.distanceToZoneMetres(within65m, RewardZoneEngine.BRITISH_LIBRARY)
-    assertTrue("Expected distance <= 100m, got $distIn", distIn in 50.0..100.0)
-    assertEquals("british_library", RewardZoneEngine.findMatchingZone(within65m)?.id)
+    // ~75m south of exact pin -> triggers (<= 100m)
+    val within75m = GeoPoint(51.52921, -0.127700)
+    val distIn = RewardZoneEngine.distanceToZoneMetres(within75m, RewardZoneEngine.BRITISH_LIBRARY)
+    assertTrue("Expected distance in 60..100m, got $distIn", distIn in 60.0..100.0)
+    assertEquals("british_library", RewardZoneEngine.findMatchingZone(within75m)?.id)
 
-    // ~160m outside south perimeter -> does NOT trigger
-    val outside160m = GeoPoint(51.5273, -0.1275)
+    // ~140m south of exact pin -> does NOT trigger (> 100m)
+    val outside140m = GeoPoint(51.52862, -0.127700)
     assertTrue(
-      RewardZoneEngine.distanceToZoneMetres(outside160m, RewardZoneEngine.BRITISH_LIBRARY) > 100.0
+      RewardZoneEngine.distanceToZoneMetres(outside140m, RewardZoneEngine.BRITISH_LIBRARY) > 100.0
     )
-    assertNull(RewardZoneEngine.findMatchingZone(outside160m))
+    assertNull(RewardZoneEngine.findMatchingZone(outside140m))
   }
 
   @Test
